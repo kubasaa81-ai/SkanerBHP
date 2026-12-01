@@ -80,6 +80,9 @@ class Serwer(private val obsluga: Obsluga) {
         fun zapomogi(tekst: String)
         fun zapomogiDecyzje(): String
         fun zapomogiOdebrane(tekst: String)
+        fun audyty(tekst: String)
+        fun audytyOdp(): String
+        fun audytyOdebrane(tekst: String)
     }
 
     @Volatile private var gniazdo: ServerSocket? = null
@@ -211,6 +214,9 @@ class Serwer(private val obsluga: Obsluga) {
                 sciezka == "/zapomogi" && metoda == "POST" -> { obsluga.zapomogi(cialo); "OK" }
                 sciezka == "/zapomogi_decyzje" -> obsluga.zapomogiDecyzje()
                 sciezka == "/zapomogi_odebrane" && metoda == "POST" -> { obsluga.zapomogiOdebrane(cialo); "OK" }
+                sciezka == "/audyty" && metoda == "POST" -> { obsluga.audyty(cialo); "OK" }
+                sciezka == "/audyty_odp" -> obsluga.audytyOdp()
+                sciezka == "/audyty_odebrane" && metoda == "POST" -> { obsluga.audytyOdebrane(cialo); "OK" }
                 sciezka == "/" -> "Skaner BHP - połączenie działa ✔"
                 else -> "?"
             }

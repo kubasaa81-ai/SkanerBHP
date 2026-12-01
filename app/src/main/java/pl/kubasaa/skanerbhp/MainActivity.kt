@@ -96,6 +96,9 @@ import kotlin.system.exitProcess
  * Zdjęcia (wypadki): zdjęcia zrobione zwykłym aparatem wybierasz z galerii (podgląd, opis każdego) -
  *   kopie (pomniejszone) czekają w aplikacji, komputer pobiera je do protokołu oględzin
  *   (Oględziny -> "Z telefonu") i wtedy aplikacja kasuje swoje kopie.
+ * Audyty (p.poż i BHP): Program BHP wysyła obszary i pytania z gotowymi opisami niezgodności - telefon pokazuje
+ *   jedno pytanie na ekranie (OK / +/- / NOK / NIE DOTYCZY, przy +/- i NOK opis), audyt w toku zapisuje się po każdej
+ *   odpowiedzi, zakończony idzie sam do bazy (raport do kierownika - Centrum zadań w Programie BHP).
  */
 class MainActivity : AppCompatActivity(), Serwer.Obsluga {
 
@@ -458,6 +461,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         zbudujMaszynyMenu()
         zbudujWypadkiMenu()
         zbudujZapomogi()
+        zbudujAudyty()
         pokazStart()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
             prosbaSms.launch(Manifest.permission.SEND_SMS)
@@ -471,6 +475,12 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
                 "CHEMIA" -> pokazChemiaMenu()
                 "MASZYNY" -> pokazMaszynyMenu()
                 "KONTROLA" -> if (widokKon == "lista") pokazMaszynyMenu() else pokazListeKon()
+                "AUDYT" -> when (widokAud) {
+                    "pytanie", "start" -> pokazObszaryAud()
+                    "podsumowanie" -> pokazPytanieAud()
+                    "obszary" -> if (rodzajeAud.size > 1) pokazRodzajeAud() else pokazStart()
+                    else -> pokazStart()
+                }
                 "ZDJECIA", "ZAPOMOGI" -> pokazWypadkiMenu()
                 else -> pokazStart()
             }
@@ -549,7 +559,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         ekranStart.setBackgroundColor(Color.rgb(245, 248, 252))
 
         ekranStart.addView(tekst("Skaner BHP", 30f, Color.rgb(0, 105, 92), true))
-        ekranStart.addView(tekst("Program BHP - odzież i ŚOI, wypadki, chemia, maszyny", 15f, szary))
+        ekranStart.addView(tekst("Program BHP - odzież i ŚOI, wypadki, chemia, maszyny, audyty", 15f, szary))
 
         tSiec = tekst("", 15f, szary, true)
         tSiec.setPadding(0, dp(16), 0, 0)
@@ -566,6 +576,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         ekranStart.addView(przycisk("Chemia", Color.rgb(106, 27, 154), 22f) { pokazChemiaMenu() }, lpPelny(12))
         ekranStart.addView(przycisk("Maszyny", Color.rgb(69, 90, 100), 22f) { pokazMaszynyMenu() }, lpPelny(12))
         ekranStart.addView(przycisk("Komisja BHP - zalecenia", Color.rgb(173, 20, 87), 22f) { pokazKomisje() }, lpPelny(12))
+        ekranStart.addView(przycisk("Audyty - p.poż i BHP", Color.rgb(230, 81, 0), 22f) { pokazAudyty() }, lpPelny(12))
 
         val odstep = View(this)
         ekranStart.addView(odstep, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -2373,7 +2384,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         runOnUiThread { pokazStan() }
         return "STAN|$tryb|$wersjaListyChem|${zdjeciaChem().size}|$wersjaListyM|${powiazaniaMasz().size}|$wersjaSprawWyp|${plikiZdjec().size}" +
             "|${idListyKom.ifBlank { "0" }}|${licznikOcenKom()}|${wersjaKon.ifBlank { "0" }}|${ileOdpKon()}" +
-            "|${idListyZap.ifBlank { "0" }}|${licznikDecZap()}"
+            "|${idListyZap.ifBlank { "0" }}|${licznikDecZap()}|${wersjaAud.ifBlank { "0" }}|${ileGotowychAud()}"
     }
 
     private fun zrobZdjecieChem() {
@@ -4228,6 +4239,598 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     //  LISTA DO WYDANIA
     //  BHP1 \n nazwa|ilosc|rozmiar|wariant0,wariant1|r195=35.0;w12=-.0;e5902...=42.1
     // ------------------------------------------------------------------
+    // ------------------------------------------------------------------
+    //  AUDYTY (p.poż i BHP) - pytania z bazy po jednym na ekranie, duży tekst
+    //  Program BHP otwarty sam wysyła obszary i pytania (POST /audyty). Audyt w toku zapisuje się w telefonie
+    //  po każdej odpowiedzi; zakończony czeka w telefonie i sam idzie do bazy (GET /audyty_odp, POST /audyty_odebrane).
+    //  Ocena: OK (2 pkt) / +/- (1 pkt) / NOK (0 pkt) / nie dotyczy (bez punktów); przy +/- i NOK opis niezgodności.
+    // ------------------------------------------------------------------
+    private class RodzajAud(val kod: String, val nazwa: String)
+    private class ObszarAud(val id: Int, val rodzaj: String, val nazwa: String, val osoba: String, val zrobiony: String)
+    private class PytanieAud(val id: Int, val rodzaj: String, val nr: Int, val tresc: String, val opisyPM: List<String>, val opisyNOK: List<String>)
+    private class OdpAud(val ocena: String, val opis: String)
+    private class AudytRob(val lokId: Int, var data: String, var osoba: String, val odp: LinkedHashMap<Int, OdpAud>)
+    private var rodzajeAud: List<RodzajAud> = emptyList()
+    private var obszaryAud: List<ObszarAud> = emptyList()
+    private var pytaniaAud: List<PytanieAud> = emptyList()
+    private var dniUsunAud = 7
+    @Volatile private var wersjaAud = ""
+    private var rodzajAud = ""
+    private var obszarAud: ObszarAud? = null
+    private var robAud: AudytRob? = null
+    private var pytAud: List<PytanieAud> = emptyList()
+    private var biezAud = 0
+    private var widokAud = "rodzaje"          // rodzaje / obszary / start / pytanie / podsumowanie
+    private val kolorAud = Color.rgb(230, 81, 0)
+    private val folderAud: File by lazy { File(filesDir, "audyty").apply { mkdirs() } }
+    private lateinit var ekranAud: LinearLayout
+    private lateinit var trescAud: LinearLayout
+
+    private fun zbudujAudyty() {
+        ekranAud = LinearLayout(this)
+        ekranAud.orientation = LinearLayout.VERTICAL
+        ekranAud.setPadding(dp(12), dp(12), dp(12), dp(12))
+        ekranAud.setBackgroundColor(Color.rgb(245, 248, 252))
+        trescAud = LinearLayout(this)
+        trescAud.orientation = LinearLayout.VERTICAL
+        ekranAud.addView(trescAud, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        val f = File(folderAud, "lista.txt")
+        if (f.exists()) try { przetworzListeAud(f.readText(Charsets.UTF_8)) } catch (e: Exception) {}
+    }
+
+    private fun naglowekAud(tytul: String, wstecz: String, akcja: () -> Unit) {
+        val w1 = wiersz()
+        w1.addView(przycisk(wstecz, szary) { akcja() })
+        w1.addView(tekst("  $tytul", 20f, kolorAud, true), lp(1f))
+        w1.addView(przycisk("Zakończ", czerwony) { zakoncz() })
+        trescAud.addView(w1)
+    }
+
+    private fun pokazAudyty() {
+        zatrzymajKamere()
+        tryb = "AUDYT"
+        setContentView(ekranAud)
+        if (rodzajeAud.size == 1) {
+            rodzajAud = rodzajeAud[0].kod
+            pokazObszaryAud()
+        } else {
+            pokazRodzajeAud()
+        }
+        pokazStan()
+    }
+
+    private fun stanPolaczeniaAud(): TextView {
+        val oczek = gotoweAud().size
+        val pol = tloWidziane() || komputerWidziany()
+        val st = tekst((if (pol) "✔ Program BHP otwarty - audyty wymieniają się same"
+            else "Program BHP zamknięty / brak połączenia - zakończone audyty poczekają w telefonie") +
+            (if (oczek > 0) "\nCzeka na wysłanie do Programu BHP: $oczek audyt(y)" else ""), 14f, if (pol) zielony else pomaranczowy)
+        st.setPadding(0, dp(8), 0, dp(8))
+        return st
+    }
+
+    private fun pokazRodzajeAud() {
+        widokAud = "rodzaje"
+        trescAud.removeAllViews()
+        naglowekAud("Audyty", "← Menu") { pokazStart() }
+        trescAud.addView(stanPolaczeniaAud())
+        if (rodzajeAud.isEmpty()) {
+            trescAud.addView(tekst("Lista obszarów i pytań jeszcze nie przyszła - otwórz Program BHP na komputerze (GlobalProtect włączony).", 17f, szary))
+            return
+        }
+        for (r in rodzajeAud) {
+            val ile = obszaryAud.count { it.rodzaj == r.kod }
+            val zrob = obszaryAud.count { it.rodzaj == r.kod && it.zrobiony.isNotBlank() }
+            trescAud.addView(przycisk("Audyt ${r.nazwa}\nzrobione w tym kwartale: $zrob z $ile", kolorAud, 20f) {
+                rodzajAud = r.kod
+                pokazObszaryAud()
+            }, lpWysoki(12))
+        }
+    }
+
+    private fun pokazObszaryAud() {
+        widokAud = "obszary"
+        trescAud.removeAllViews()
+        val r = rodzajeAud.firstOrNull { it.kod == rodzajAud }
+        naglowekAud("Audyt ${r?.nazwa ?: ""}", if (rodzajeAud.size == 1) "← Menu" else "← Audyty") {
+            if (rodzajeAud.size == 1) pokazStart() else pokazRodzajeAud()
+        }
+        trescAud.addView(stanPolaczeniaAud())
+        val lista = obszaryAud.filter { it.rodzaj == rodzajAud }
+        val got = gotoweAud()
+        val zrob = lista.count { it.zrobiony.isNotBlank() }
+        val tk = tekst("Kwartał: zrobione $zrob z ${lista.size}.  Wybierz obszar:", 16f, kolorAud, true)
+        tk.setPadding(0, dp(2), 0, dp(4))
+        trescAud.addView(tk)
+        val przew = ScrollView(this)
+        val kol = LinearLayout(this)
+        kol.orientation = LinearLayout.VERTICAL
+        if (lista.isEmpty()) kol.addView(tekst("Brak obszarów - otwórz Program BHP na komputerze.", 17f, szary))
+        for (o in lista) {
+            val rob = wczytajRobAud(o.id)
+            val wyslany = got.any { it.lokId == o.id }
+            val pyt = pytaniaAud.filter { it.rodzaj == o.rodzaj }
+            val (opis, kolor) = when {
+                wyslany -> Pair("⏳ zakończony w telefonie - czeka na Program BHP", niebieski)
+                rob != null -> Pair("w toku: odpowiedzi ${rob.odp.keys.count { k -> pyt.any { it.id == k } }} z ${pyt.size}", pomaranczowy)
+                o.zrobiony.isNotBlank() -> Pair("✔ zrobiony ${dataPlAud(o.zrobiony)}", zielony)
+                else -> Pair("do zrobienia w tym kwartale", Color.rgb(69, 90, 100))
+            }
+            val b = przycisk("${o.nazwa}\n$opis" + (if (o.osoba.isNotBlank()) "\nodpowiada: ${o.osoba}" else ""), kolor, 17f) {
+                if (wyslany) {
+                    okno(o.nazwa, "Ten audyt jest zakończony i czeka w telefonie na Program BHP. Pójdzie sam, gdy komputer się połączy.", null,
+                        listOf(Triple("OK", szary) { }))
+                } else pokazStartAud(o)
+            }
+            b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            val p = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            p.topMargin = dp(8)
+            kol.addView(b, p)
+        }
+        przew.addView(kol)
+        trescAud.addView(przew, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    // ekran startowy audytu: data i osoba z obszaru (do poprawy)
+    private fun pokazStartAud(o: ObszarAud) {
+        widokAud = "start"
+        obszarAud = o
+        pytAud = pytaniaAud.filter { it.rodzaj == o.rodzaj }.sortedBy { it.nr }
+        val rob = wczytajRobAud(o.id)
+        trescAud.removeAllViews()
+        naglowekAud(o.nazwa, "← Obszary") { pokazObszaryAud() }
+        val k = LinearLayout(this)
+        k.orientation = LinearLayout.VERTICAL
+        k.setPadding(dp(4), dp(10), dp(4), dp(10))
+        if (o.zrobiony.isNotBlank()) {
+            val tz = tekst("Uwaga: audyt tego obszaru w tym kwartale już jest (${dataPlAud(o.zrobiony)}). Zapis z telefonu go zastąpi.", 16f, czerwony, true)
+            tz.setPadding(0, 0, 0, dp(10))
+            k.addView(tz)
+        }
+        k.addView(tekst("Data audytu (DD.MM.RRRR)", 15f, kolorAud, true))
+        val eData = EditText(this)
+        eData.textSize = 20f
+        eData.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_DATE
+        eData.setText(dataPlAud(rob?.data ?: java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())))
+        k.addView(eData)
+        val to = tekst("Osoba z obszaru (kierownik / mistrz)", 15f, kolorAud, true)
+        to.setPadding(0, dp(12), 0, 0)
+        k.addView(to)
+        val eOs = EditText(this)
+        eOs.textSize = 20f
+        eOs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        eOs.setText(rob?.osoba ?: o.osoba)
+        k.addView(eOs)
+        val ti = tekst("Pytań: ${pytAud.size}" + (if (rob != null) "   |   odpowiedzi w telefonie: ${rob.odp.size}" else ""), 15f, szary)
+        ti.setPadding(0, dp(12), 0, 0)
+        k.addView(ti)
+        val przew = ScrollView(this)
+        przew.addView(k)
+        trescAud.addView(przew, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        val bStart = przycisk(if (rob != null) "Kontynuuj audyt →" else "Rozpocznij audyt →", kolorAud, 20f) {
+            val iso = isoZPlAud(eData.text.toString())
+            if (iso == null) {
+                Toast.makeText(this, "Wpisz datę jako DD.MM.RRRR", Toast.LENGTH_LONG).show()
+                return@przycisk
+            }
+            if (pytAud.isEmpty()) {
+                Toast.makeText(this, "Brak pytań - otwórz Program BHP na komputerze", Toast.LENGTH_LONG).show()
+                return@przycisk
+            }
+            val a = rob ?: AudytRob(o.id, iso, "", linkedMapOf())
+            a.data = iso
+            a.osoba = eOs.text.toString().trim()
+            robAud = a
+            zapiszRobAud(a)
+            biezAud = pytAud.indexOfFirst { !a.odp.containsKey(it.id) }.let { if (it < 0) 0 else it }
+            pokazPytanieAud()
+        }
+        trescAud.addView(bStart, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64)))
+        if (rob != null) {
+            val bUs = przycisk("Usuń zapisane odpowiedzi i zacznij od nowa", szary, 15f) {
+                okno("Usunąć odpowiedzi?", "Odpowiedzi tego audytu zapisane w telefonie zostaną usunięte.", null,
+                    listOf(Triple("Usuń", czerwony) { usunRobAud(o.id); pokazStartAud(o) }, Triple("Anuluj", szary) { }))
+            }
+            val p = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
+            p.topMargin = dp(8)
+            trescAud.addView(bUs, p)
+        }
+    }
+
+    private fun punktyAud(a: AudytRob): Pair<Int, Int> {
+        var pkt = 0
+        var mx = 0
+        for (p in pytAud) {
+            when (a.odp[p.id]?.ocena) {
+                "OK" -> { pkt += 2; mx += 2 }
+                "+/-" -> { pkt += 1; mx += 2 }
+                "NOK" -> mx += 2
+            }
+        }
+        return Pair(pkt, mx)
+    }
+
+    private fun kolorOcenyAud(oc: String) = when (oc) {
+        "OK" -> zielony
+        "+/-" -> pomaranczowy
+        "NOK" -> czerwony
+        "nie dotyczy" -> szary
+        else -> szary
+    }
+
+    // jedno pytanie na ekranie - duży tekst, duże przyciski
+    private fun pokazPytanieAud(opisOtwarty: Boolean = false) {
+        val a = robAud ?: return pokazObszaryAud()
+        val o = obszarAud ?: return pokazObszaryAud()
+        if (pytAud.isEmpty()) return pokazObszaryAud()
+        biezAud = biezAud.coerceIn(0, pytAud.size - 1)
+        val p = pytAud[biezAud]
+        val odp = a.odp[p.id]
+        widokAud = "pytanie"
+        trescAud.removeAllViews()
+        naglowekAud(o.nazwa, "← Obszary") { pokazObszaryAud() }
+        val (pkt, mx) = punktyAud(a)
+        val ileOdp = pytAud.count { a.odp.containsKey(it.id) }
+        val licz = tekst("Pytanie ${biezAud + 1} z ${pytAud.size}   |   odpowiedzi $ileOdp   |   punkty $pkt / $mx", 15f, kolorAud, true)
+        licz.setPadding(0, dp(6), 0, dp(4))
+        trescAud.addView(licz)
+
+        val karta = LinearLayout(this)
+        karta.orientation = LinearLayout.VERTICAL
+        karta.setPadding(dp(16), dp(14), dp(16), dp(16))
+        val tlo = GradientDrawable()
+        tlo.cornerRadius = dp(16).toFloat()
+        tlo.setColor(Color.WHITE)
+        tlo.setStroke(dp(1), Color.rgb(220, 225, 232))
+        karta.background = tlo
+        val tPyt = tekst(p.tresc, 23f, Color.rgb(33, 33, 33), true)
+        tPyt.setLineSpacing(0f, 1.15f)
+        karta.addView(tPyt)
+        val tOdp = tekst(if (odp == null) "Bez odpowiedzi" else "Ocena: ${odp.ocena.uppercase()}" +
+            (if (odp.opis.isNotBlank()) "\n${odp.opis}" else ""), 18f, if (odp == null) szary else kolorOcenyAud(odp.ocena), true)
+        tOdp.setPadding(0, dp(14), 0, 0)
+        karta.addView(tOdp)
+
+        // opis niezgodności przy +/- i NOK: gotowe opisy z bazy + szczegóły
+        if (opisOtwarty && odp != null && (odp.ocena == "+/-" || odp.ocena == "NOK")) {
+            val gotowe = if (odp.ocena == "+/-") p.opisyPM else p.opisyNOK
+            val tu = tekst("Opis niezgodności - wybierz i dopisz szczegóły (np. gdzie):", 17f, czerwony, true)
+            tu.setPadding(0, dp(16), 0, dp(6))
+            karta.addView(tu)
+            val ed = EditText(this)
+            ed.textSize = 19f
+            ed.minLines = 2
+            ed.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            ed.setText(odp.opis)
+            for (g in gotowe) {
+                val bg = przycisk(g, Color.rgb(255, 243, 224), 16f) {
+                    val t = if (g.trimEnd().endsWith(":")) g.trimEnd() + " " else g
+                    ed.setText(t)
+                    ed.setSelection(ed.text.length)
+                    ed.requestFocus()
+                    val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+                    imm.showSoftInput(ed, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                }
+                bg.setTextColor(Color.rgb(62, 39, 35))
+                bg.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                val pg = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                pg.topMargin = dp(6)
+                karta.addView(bg, pg)
+            }
+            val pe = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            pe.topMargin = dp(10)
+            karta.addView(ed, pe)
+            val bz = przycisk("Zapisz opis i dalej →", niebieski, 19f) {
+                val t = ed.text.toString().replace("|", "/").replace("\n", " ").trim()
+                when {
+                    t.isEmpty() -> Toast.makeText(this, "Wpisz albo wybierz opis niezgodności", Toast.LENGTH_LONG).show()
+                    t.endsWith(":") -> Toast.makeText(this, "Dopisz szczegóły po dwukropku (np. gdzie)", Toast.LENGTH_LONG).show()
+                    else -> {
+                        a.odp[p.id] = OdpAud(odp.ocena, t)
+                        zapiszRobAud(a)
+                        przejdzAud(1)
+                    }
+                }
+            }
+            val pz = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(60))
+            pz.topMargin = dp(10)
+            karta.addView(bz, pz)
+        } else if (odp != null && (odp.ocena == "+/-" || odp.ocena == "NOK")) {
+            val bp = przycisk("Popraw opis niezgodności", pomaranczowy, 16f) { pokazPytanieAud(true) }
+            val pp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
+            pp.topMargin = dp(10)
+            karta.addView(bp, pp)
+        }
+        val przew = ScrollView(this)
+        przew.addView(karta)
+        val pk = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        pk.topMargin = dp(4)
+        trescAud.addView(przew, pk)
+
+        // oceny: 2 x 2 duże przyciski
+        val w1 = wiersz()
+        w1.addView(przyciskOdpKon("OK", zielony, odp?.ocena == "OK") { ocenAud("OK") }, lpKom(1f))
+        w1.addView(przyciskOdpKon("+/-\nczęściowo", pomaranczowy, odp?.ocena == "+/-") { ocenAud("+/-") }, lpKom(1f, 8))
+        val p1 = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        p1.topMargin = dp(8)
+        trescAud.addView(w1, p1)
+        val w2 = wiersz()
+        w2.addView(przyciskOdpKon("NOK", czerwony, odp?.ocena == "NOK") { ocenAud("NOK") }, lpKom(1f))
+        w2.addView(przyciskOdpKon("NIE\nDOTYCZY", szary, odp?.ocena == "nie dotyczy") { ocenAud("nie dotyczy") }, lpKom(1f, 8))
+        val p2 = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        p2.topMargin = dp(8)
+        trescAud.addView(w2, p2)
+        val w3 = wiersz()
+        w3.addView(przycisk("← Poprzednie", niebieski, 15f) { przejdzAud(-1) }, lpKom(1f))
+        w3.addView(przycisk("Podsumowanie", kolorAud, 15f) { pokazPodsumowanieAud() }, lpKom(1f, 8))
+        w3.addView(przycisk("Następne →", niebieski, 15f) { przejdzAud(1) }, lpKom(1f, 8))
+        val p3 = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        p3.topMargin = dp(8)
+        trescAud.addView(w3, p3)
+        przew.post { if (!opisOtwarty) przew.scrollTo(0, 0) }
+    }
+
+    private fun ocenAud(oc: String) {
+        val a = robAud ?: return
+        val p = pytAud.getOrNull(biezAud) ?: return
+        ton?.startTone(ToneGenerator.TONE_PROP_BEEP, 100)
+        val stary = a.odp[p.id]
+        if (oc == "+/-" || oc == "NOK") {
+            // opis zostaje, gdy ta sama ocena; gotowy opis, gdy jest tylko jeden
+            val gotowe = if (oc == "+/-") p.opisyPM else p.opisyNOK
+            val opis = if (stary != null && stary.ocena == oc) stary.opis else if (gotowe.size == 1 && !gotowe[0].trimEnd().endsWith(":")) gotowe[0] else ""
+            a.odp[p.id] = OdpAud(oc, opis)
+            zapiszRobAud(a)
+            pokazPytanieAud(true)
+        } else {
+            a.odp[p.id] = OdpAud(oc, "")
+            zapiszRobAud(a)
+            przejdzAud(1)
+        }
+    }
+
+    private fun przejdzAud(o: Int) {
+        val n = biezAud + o
+        if (n >= pytAud.size) {
+            pokazPodsumowanieAud()
+            return
+        }
+        biezAud = n.coerceAtLeast(0)
+        pokazPytanieAud()
+    }
+
+    private fun brakiAud(a: AudytRob): List<Int> {
+        val wyn = mutableListOf<Int>()
+        for ((i, p) in pytAud.withIndex()) {
+            val o = a.odp[p.id]
+            if (o == null || ((o.ocena == "+/-" || o.ocena == "NOK") && (o.opis.isBlank() || o.opis.trimEnd().endsWith(":")))) wyn.add(i)
+        }
+        return wyn
+    }
+
+    private fun pokazPodsumowanieAud() {
+        val a = robAud ?: return pokazObszaryAud()
+        val o = obszarAud ?: return pokazObszaryAud()
+        widokAud = "podsumowanie"
+        trescAud.removeAllViews()
+        naglowekAud(o.nazwa, "← Pytania") { pokazPytanieAud() }
+        val (pkt, mx) = punktyAud(a)
+        val braki = brakiAud(a)
+        val k = LinearLayout(this)
+        k.orientation = LinearLayout.VERTICAL
+        k.setPadding(dp(4), dp(8), dp(4), dp(8))
+        k.addView(tekst("Podsumowanie audytu", 22f, kolorAud, true))
+        k.addView(tekst("Data: ${dataPlAud(a.data)}   |   osoba: ${a.osoba.ifBlank { "-" }}", 16f, szary))
+        val proc = if (mx > 0) " (${pkt * 100 / mx}%)" else ""
+        val tw = tekst("Wynik: $pkt / $mx$proc", 24f, if (mx > 0 && pkt * 100 / mx >= 90) zielony else if (mx > 0 && pkt * 100 / mx >= 70) pomaranczowy else czerwony, true)
+        tw.setPadding(0, dp(10), 0, dp(6))
+        k.addView(tw)
+        val nz = pytAud.withIndex().filter { val oc = a.odp[it.value.id]?.ocena; oc == "+/-" || oc == "NOK" }
+        k.addView(tekst(if (nz.isEmpty()) "Niezgodności: brak" else "Niezgodności: ${nz.size}  (termin usunięcia: $dniUsunAud dni)", 18f,
+            if (nz.isEmpty()) zielony else czerwony, true))
+        for ((i, p) in nz) {
+            val od = a.odp[p.id]!!
+            val b = przycisk("${i + 1}. ${od.ocena}:  ${od.opis.ifBlank { "(brak opisu!)" }}", Color.rgb(255, 243, 224), 16f) {
+                biezAud = i
+                pokazPytanieAud(true)
+            }
+            b.setTextColor(Color.rgb(62, 39, 35))
+            b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            val pb = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            pb.topMargin = dp(6)
+            k.addView(b, pb)
+        }
+        if (braki.isNotEmpty()) {
+            val tb = tekst("Bez odpowiedzi albo bez opisu: pytania ${braki.joinToString(", ") { (it + 1).toString() }}", 17f, pomaranczowy, true)
+            tb.setPadding(0, dp(12), 0, 0)
+            k.addView(tb)
+        }
+        val przew = ScrollView(this)
+        przew.addView(k)
+        trescAud.addView(przew, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val bezOdp = pytAud.filter { !a.odp.containsKey(it.id) }
+        if (bezOdp.isNotEmpty()) {
+            trescAud.addView(przycisk("Przejdź do pierwszego bez odpowiedzi", niebieski, 17f) {
+                biezAud = pytAud.indexOfFirst { !a.odp.containsKey(it.id) }
+                pokazPytanieAud()
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56)))
+            val bOk = przycisk("Pozostałe bez odpowiedzi (${bezOdp.size}) = OK", zielony, 17f) {
+                okno("Ocenić ${bezOdp.size} pytań jako OK?", "Pytania bez odpowiedzi dostaną ocenę OK.", null,
+                    listOf(Triple("Tak, OK", zielony) {
+                        for (p in bezOdp) a.odp[p.id] = OdpAud("OK", "")
+                        zapiszRobAud(a)
+                        pokazPodsumowanieAud()
+                    }, Triple("Anuluj", szary) { }))
+            }
+            val po = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56))
+            po.topMargin = dp(8)
+            trescAud.addView(bOk, po)
+        } else if (braki.isNotEmpty()) {
+            trescAud.addView(przycisk("Uzupełnij opis niezgodności", pomaranczowy, 17f) {
+                biezAud = braki[0]
+                pokazPytanieAud(true)
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56)))
+        } else {
+            trescAud.addView(przycisk("✔ Zakończ audyt i wyślij do Programu BHP", zielony, 19f) { zakonczAud() },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64)))
+        }
+    }
+
+    // zakończony audyt -> gotowe.txt (czeka na Program BHP), roboczy usunięty
+    @Synchronized
+    private fun zakonczAud() {
+        val a = robAud ?: return
+        if (brakiAud(a).isNotEmpty()) return pokazPodsumowanieAud()
+        val sekw = System.currentTimeMillis().toString()
+        val czyste = { s: String -> s.replace("|", "/").replace("\n", " ").replace("\r", " ") }
+        val sb = StringBuilder()
+        sb.append("A|$sekw|${a.lokId}|${a.data}|${czyste(a.osoba)}\n")
+        for (p in pytAud) {
+            val o = a.odp[p.id] ?: continue
+            sb.append("O|$sekw|${p.id}|${o.ocena}|${czyste(o.opis)}\n")
+        }
+        try {
+            File(folderAud, "gotowe.txt").appendText(sb.toString(), Charsets.UTF_8)
+            usunRobAud(a.lokId)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Nie udało się zapisać: ${e.message}", Toast.LENGTH_LONG).show()
+            return
+        }
+        robAud = null
+        Toast.makeText(this, if (tloWidziane() || komputerWidziany()) "Audyt zakończony - idzie do Programu BHP"
+            else "Audyt zakończony - poczeka w telefonie na Program BHP", Toast.LENGTH_LONG).show()
+        pokazObszaryAud()
+    }
+
+    // ---- audyt w toku: robocze_<lokId>.txt  "H|lokId|data ISO|osoba" + "O|idPytania|ocena|opis"
+    private fun wczytajRobAud(lokId: Int): AudytRob? {
+        val f = File(folderAud, "robocze_$lokId.txt")
+        if (!f.exists()) return null
+        return try {
+            var a: AudytRob? = null
+            for (l in f.readLines(Charsets.UTF_8)) {
+                val p = l.split("|")
+                when (p[0]) {
+                    "H" -> a = AudytRob(lokId, p.getOrElse(2) { "" }, p.getOrElse(3) { "" }, linkedMapOf())
+                    "O" -> a?.odp?.put(p.getOrElse(1) { "0" }.toIntOrNull() ?: 0, OdpAud(p.getOrElse(2) { "" }, p.getOrElse(3) { "" }))
+                }
+            }
+            a
+        } catch (e: Exception) { null }
+    }
+
+    private fun zapiszRobAud(a: AudytRob) {
+        val czyste = { s: String -> s.replace("|", "/").replace("\n", " ").replace("\r", " ") }
+        try {
+            File(folderAud, "robocze_${a.lokId}.txt").writeText("H|${a.lokId}|${a.data}|${czyste(a.osoba)}\n" +
+                a.odp.entries.joinToString("") { "O|${it.key}|${it.value.ocena}|${czyste(it.value.opis)}\n" }, Charsets.UTF_8)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun usunRobAud(lokId: Int) {
+        try { File(folderAud, "robocze_$lokId.txt").delete() } catch (e: Exception) {}
+    }
+
+    // ---- zakończone audyty czekające na Program BHP
+    private class GotowyAud(val sekw: String, val lokId: Int, val linie: MutableList<String>)
+
+    private fun gotoweAud(): List<GotowyAud> {
+        val f = File(folderAud, "gotowe.txt")
+        if (!f.exists()) return emptyList()
+        val wyn = linkedMapOf<String, GotowyAud>()
+        try {
+            for (l in f.readLines(Charsets.UTF_8)) {
+                val p = l.split("|")
+                if (p.size < 3) continue
+                if (p[0] == "A") wyn[p[1]] = GotowyAud(p[1], p[2].toIntOrNull() ?: 0, mutableListOf(l))
+                else if (p[0] == "O") wyn[p[1]]?.linie?.add(l)
+            }
+        } catch (e: Exception) {
+        }
+        return wyn.values.toList()
+    }
+
+    private fun ileGotowychAud(): Int = try { gotoweAud().size } catch (e: Exception) { 0 }
+
+    private fun dataPlAud(iso: String): String =
+        if (iso.length >= 10 && iso[4] == '-') "${iso.substring(8, 10)}.${iso.substring(5, 7)}.${iso.substring(0, 4)}" else iso
+
+    private fun isoZPlAud(s: String): String? {
+        val m = Regex("^\\s*(\\d{1,2})[.\\-/](\\d{1,2})[.\\-/](\\d{4})\\s*$").find(s) ?: return null
+        val d = m.groupValues[1].toInt()
+        val mm = m.groupValues[2].toInt()
+        val r = m.groupValues[3].toInt()
+        if (d !in 1..31 || mm !in 1..12 || r < 2020 || r > 2100) return null
+        return "%04d-%02d-%02d".format(r, mm, d)
+    }
+
+    // ---- lista z komputera: "AUD|wersja", "U|dni", "R|kod|nazwa", "L|id|rodzaj|nazwa|osoba|zrobiony ISO",
+    //      "P|id|rodzaj|nr|treść|opisy +/- (^)|opisy NOK (^)"
+    private fun przetworzListeAud(tekst: String) {
+        val linie = tekst.replace("\r", "").split("\n")
+        if (linie.isEmpty() || !linie[0].startsWith("AUD|")) return
+        val rodz = mutableListOf<RodzajAud>()
+        val obsz = mutableListOf<ObszarAud>()
+        val pyt = mutableListOf<PytanieAud>()
+        for (l in linie.drop(1)) {
+            val p = l.split("|")
+            when (p[0]) {
+                "U" -> dniUsunAud = p.getOrElse(1) { "7" }.toIntOrNull() ?: 7
+                "R" -> rodz.add(RodzajAud(polskie(p.getOrElse(1) { "" }), polskie(p.getOrElse(2) { "" })))
+                "L" -> obsz.add(ObszarAud(p.getOrElse(1) { "0" }.toIntOrNull() ?: 0, polskie(p.getOrElse(2) { "" }), polskie(p.getOrElse(3) { "" }),
+                    polskie(p.getOrElse(4) { "" }), p.getOrElse(5) { "" }))
+                "P" -> pyt.add(PytanieAud(p.getOrElse(1) { "0" }.toIntOrNull() ?: 0, polskie(p.getOrElse(2) { "" }), p.getOrElse(3) { "0" }.toIntOrNull() ?: 0,
+                    polskie(p.getOrElse(4) { "" }),
+                    p.getOrElse(5) { "" }.split("^").map { polskie(it).trim() }.filter { it.isNotEmpty() },
+                    p.getOrElse(6) { "" }.split("^").map { polskie(it).trim() }.filter { it.isNotEmpty() }))
+            }
+        }
+        rodzajeAud = rodz
+        obszaryAud = obsz
+        pytaniaAud = pyt
+        wersjaAud = linie[0].substring(4).trim()
+    }
+
+    // serwer: POST /audyty  (wysyła Program BHP w tle, gdy lista w telefonie jest inna)
+    override fun audyty(tekst: String) {
+        try { File(folderAud, "lista.txt").writeText(tekst, Charsets.UTF_8) } catch (e: Exception) {}
+        przetworzListeAud(tekst)
+        runOnUiThread {
+            // odświeżaj tylko listy - nie przerywaj audytu w toku (pytania audytu w toku zostają te same)
+            if (tryb == "AUDYT" && widokAud == "obszary") pokazObszaryAud()
+            else if (tryb == "AUDYT" && widokAud == "rodzaje") pokazRodzajeAud()
+        }
+    }
+
+    // serwer: GET /audyty_odp  -> "AUO|ile" + linie "A|sekw|lokId|data|osoba" i "O|sekw|idPytania|ocena|opis" (polskie litery jako ~a)
+    override fun audytyOdp(): String {
+        val g = gotoweAud()
+        val sb = StringBuilder("AUO|${g.size}")
+        for (a in g) for (l in a.linie) {
+            val p = l.split("|")
+            sb.append("\n").append(when (p[0]) {
+                "A" -> "A|${p[1]}|${p.getOrElse(2) { "" }}|${p.getOrElse(3) { "" }}|${doKomputera(p.getOrElse(4) { "" })}"
+                else -> "O|${p[1]}|${p.getOrElse(2) { "" }}|${p.getOrElse(3) { "" }}|${doKomputera(p.getOrElse(4) { "" })}"
+            })
+        }
+        return sb.toString()
+    }
+
+    // serwer: POST /audyty_odebrane  "sekw,sekw" - zapisane w bazie, usuń z telefonu
+    @Synchronized
+    override fun audytyOdebrane(tekst: String) {
+        val zap = tekst.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (zap.isEmpty()) return
+        val zostaja = gotoweAud().filter { !zap.contains(it.sekw) }
+        try {
+            File(folderAud, "gotowe.txt").writeText(zostaja.joinToString("") { a -> a.linie.joinToString("") { "$it\n" } }, Charsets.UTF_8)
+        } catch (e: Exception) {
+        }
+        runOnUiThread { if (tryb == "AUDYT" && widokAud == "obszary") pokazObszaryAud() }
+    }
+
     private fun polskie(s: String): String {
         val z = "acelnosxzACELNOSXZ"
         val na = "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ"
