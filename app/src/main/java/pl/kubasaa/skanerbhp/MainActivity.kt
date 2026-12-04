@@ -472,7 +472,8 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         onBackPressedDispatcher.addCallback(this) {
             when (tryb) {
                 "MENU" -> moveTaskToBack(true)
-                "WYDANIE", "DOSTAWA", "INWENTURA", "KODY" -> pokazOdziez()
+                "INWENTURA" -> if (powrotDoWydania) wrocDoWydania() else pokazOdziez()
+                "WYDANIE", "DOSTAWA", "KODY" -> pokazOdziez()
                 "CHEMIA" -> pokazChemiaMenu()
                 "MASZYNY" -> pokazMaszynyMenu()
                 "KONTROLA" -> if (widokKon == "lista") pokazMaszynyMenu() else pokazListeKon()
@@ -605,6 +606,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     }
 
     private fun pokazOdziez() {
+        powrotDoWydania = false
         tryb = "ODZIEZ"
         zatrzymajKamere()
         ustawSkanuj(false)
@@ -873,7 +875,9 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
                 "2" -> { ton?.startTone(ToneGenerator.TONE_SUP_ERROR, 300); pokazOknoKomputera("\u2716  NIE WYDANO", p[2], Color.rgb(255, 235, 238)) }   // błąd
                 "3" -> ton?.startTone(ToneGenerator.TONE_PROP_ACK, 150)           // uwaga (np. inny rozmiar niż ostatnio) - bez dźwięku błędu
                 "4" -> { ton?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 600)
-                         pokazOknoKomputera("\u26A0  BRAK W MAGAZYNIE", p[2].removePrefix("BRAK W MAGAZYNIE wg programu: "), Color.rgb(255, 243, 224)) }
+                         val kodSk = synchronized(skany) { skany.firstOrNull { it.nr == nrSkanu }?.kod } ?: ""
+                         pokazOknoKomputera("\u26A0  BRAK W MAGAZYNIE", p[2].removePrefix("BRAK W MAGAZYNIE wg programu: "),
+                             Color.rgb(255, 243, 224), if (naWydaniu) kodSk else "") }
             }
         }
     }
@@ -881,7 +885,8 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     // błąd (kolor 2) i brak w magazynie (kolor 4) z komputera - dodatkowe okno na środku ekranu, do kliknięcia OK
     // (jedno naraz - nowe zastępuje poprzednie)
     private var oknoKomputera: AlertDialog? = null
-    private fun pokazOknoKomputera(tytul: String, tekst: String, tlo: Int) {
+    // kodInw niepusty: przycisk "Popraw stan (inwentura)" - ekran Inwentury z tą pozycją; lista wydania zostaje
+    private fun pokazOknoKomputera(tytul: String, tekst: String, tlo: Int, kodInw: String = "") {
         if (isFinishing) return
         try { oknoKomputera?.dismiss() } catch (e: Exception) {}
         val t = TextView(this)
@@ -889,15 +894,49 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         t.textSize = 20f
         t.setTextColor(Color.rgb(33, 33, 33))
         t.setPadding(dp(20), dp(12), dp(20), dp(8))
-        oknoKomputera = AlertDialog.Builder(this)
+        val b = AlertDialog.Builder(this)
             .setTitle(tytul)
             .setView(t)
-            .setPositiveButton("OK", null)
-            .show()
+        if (kodInw.isNotEmpty()) {
+            t.text = t.text.toString().substringBefore("  Sztuka NIE") + "\n\nSztuka NIE dopisana do wydania."
+            b.setPositiveButton("Popraw stan (inwentura)") { _, _ -> inwenturaZWydania(kodInw) }
+            b.setNegativeButton("Zamknij", null)
+        } else {
+            b.setPositiveButton("OK", null)
+        }
+        oknoKomputera = b.show()
         try {
             oknoKomputera?.window?.decorView?.setBackgroundColor(tlo)
             oknoKomputera?.getButton(AlertDialog.BUTTON_POSITIVE)?.textSize = 20f
+            oknoKomputera?.getButton(AlertDialog.BUTTON_NEGATIVE)?.textSize = 18f
         } catch (e: Exception) {}
+    }
+
+    // inwentura prosto z wydania: ta sama pozycja (wg kodu), po "Zapisz stan" powrót do wydania - lista zostaje
+    private var powrotDoWydania = false
+    private fun inwenturaZWydania(kod: String) {
+        powrotDoWydania = true
+        pokazMagazyn("INWENTURA")
+        val k = znajdzWKatalogu(kod)
+        if (k != null) {
+            ustawWybrana(k, "Kod $kod")
+            tWynikMag.text = "Policz sztuki w kartonie, wpisz ilość i \"Zapisz stan\" - potem wrócisz do wydania"
+            tWynikMag.setTextColor(niebieski)
+        } else {
+            tWynikMag.text = if (katalog.isEmpty()) "Nie ma jeszcze katalogu - zeskanuj karton albo wybierz z listy"
+                             else "Zeskanuj karton (kod $kod nie jest w katalogu telefonu) albo wybierz z listy"
+            tWynikMag.setTextColor(pomaranczowy)
+        }
+    }
+
+    private fun wrocDoWydania() {
+        powrotDoWydania = false
+        bWsteczMag.text = "\u2190 Odzież"
+        pokazWydanie()
+        tKod.text = "Stan poprawiony"
+        tKod.setTextColor(zielony)
+        tWynik.text = "Zeskanuj karton jeszcze raz"
+        tWynik.setTextColor(niebieski)
     }
 
     override fun koniec(tekst: String) {
@@ -5453,7 +5492,8 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         ekranMag.setBackgroundColor(Color.rgb(245, 248, 252))
 
         val w1 = wiersz()
-        w1.addView(przycisk("\u2190 Odzież", szary) { pokazOdziez() })
+        bWsteczMag = przycisk("\u2190 Odzież", szary) { if (powrotDoWydania) wrocDoWydania() else pokazOdziez() }
+        w1.addView(bWsteczMag)
         tTytulMag = tekst("  Dostawa", 22f, Color.rgb(93, 64, 55), true)
         w1.addView(tTytulMag, lp(1f))
         w1.addView(przycisk("Zakończ", czerwony) { zakoncz() })
@@ -5512,7 +5552,11 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         ekranMag.addView(przew, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.7f))
     }
 
+    private lateinit var bWsteczMag: Button
+
     private fun pokazMagazyn(t: String) {
+        bWsteczMag.text = if (powrotDoWydania && t == "INWENTURA") "\u2190 Wydanie" else "\u2190 Odzież"
+        if (t != "INWENTURA") powrotDoWydania = false
         zatrzymajKamere()
         ustawSkanuj(false)
         tryb = t
@@ -5623,6 +5667,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         tWynikMag.setTextColor(if (komputerWidziany()) szary else czerwony)
         wybrana = null
         pokazWybrana()
+        if (tryb == "INWENTURA" && powrotDoWydania) handler.postDelayed({ if (powrotDoWydania && tryb == "INWENTURA") wrocDoWydania() }, 1500)
     }
 
     private fun wyslijPolecenie(tekst: String) {
