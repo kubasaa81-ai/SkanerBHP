@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
  *   POST /zdjecia_sprawy  -> "WSL|wersja" + linie "id|opis" - otwarte sprawy wypadkowe (bez nazwisk)
  *   POST /lista           -> lista do wydania (tekst BHP1 ...), telefon ją pokazuje
  *   GET  /skany?od=N      -> zeskanowane kody od numeru N, linie "N|kod"
- *   POST /wynik           -> "N|kolor|tekst" - wynik sprawdzenia skanu w komputerze (1 OK, 2 błąd, 3 uwaga)
+ *   POST /wynik           -> "N|kolor|D|tekst" - wynik skanu z komputera (1 OK, 2 błąd, 3 uwaga - bez dźwięku błędu, 4 brak w magazynie - duży komunikat)
  *   POST /koniec          -> wydanie zapisane - lista zamknięta
  *   POST /katalog         -> katalog pozycji magazynu (Dostawa / Inwentura / Kody)
  *   GET  /zdjecia         -> zdjęcia czekające w telefonie (Zdjęcia - wypadki), linie "nr|opis|id sprawy (0 = nie wybrano)"

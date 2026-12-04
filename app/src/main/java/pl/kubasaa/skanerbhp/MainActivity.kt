@@ -829,14 +829,17 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     }
 
     override fun lista(tekst: String) {
-        synchronized(skany) {
+        // "BHP1|U" = aktualizacja po zmianie w komputerze (Wniosek / Protokół, ilość, rozmiar):
+        // zeskanowane sztuki i numeracja skanów zostają; zwykła lista ("BHP1") zaczyna wydanie od nowa
+        val aktualizacja = tekst.substringBefore("\n").trim().endsWith("|U")
+        if (!aktualizacja) synchronized(skany) {
             skany.clear()
             nastepnyNr = 1
             sesja = System.currentTimeMillis() % 1000000
         }
         runOnUiThread {
             if (tryb == "MENU") pokazWydanie()          // w Dostawie / Inwenturze lista tylko się wczytuje
-            wczytajListe(tekst)
+            wczytajListe(tekst, aktualizacja)
         }
     }
 
@@ -865,9 +868,33 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         runOnUiThread {
             val t = if (naWydaniu || !::tWynikMag.isInitialized) tWynik else tWynikMag
             t.text = "Komputer: " + p[2]
-            t.setTextColor(kolor)
-            if (p[1] == "2" || p[1] == "3") ton?.startTone(ToneGenerator.TONE_SUP_ERROR, 300)
+            t.setTextColor(if (p[1] == "4") czerwony else kolor)
+            when (p[1]) {
+                "2" -> ton?.startTone(ToneGenerator.TONE_SUP_ERROR, 300)          // błąd
+                "3" -> ton?.startTone(ToneGenerator.TONE_PROP_ACK, 150)           // uwaga (np. inny rozmiar niż ostatnio) - bez dźwięku błędu
+                "4" -> { ton?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 600); pokazBrakWMagazynie(p[2]) }
+            }
         }
+    }
+
+    // kolor 4 z komputera: sztuki nie ma w magazynie wg programu - duży komunikat (jeden naraz)
+    private var oknoBraku: AlertDialog? = null
+    private fun pokazBrakWMagazynie(tekst: String) {
+        try { oknoBraku?.dismiss() } catch (e: Exception) {}
+        val t = TextView(this)
+        t.text = tekst.removePrefix("BRAK W MAGAZYNIE wg programu: ")
+        t.textSize = 20f
+        t.setTextColor(Color.rgb(33, 33, 33))
+        t.setPadding(dp(20), dp(12), dp(20), dp(8))
+        oknoBraku = AlertDialog.Builder(this)
+            .setTitle("\u26A0  BRAK W MAGAZYNIE")
+            .setView(t)
+            .setPositiveButton("OK", null)
+            .show()
+        try {
+            oknoBraku?.window?.decorView?.setBackgroundColor(Color.rgb(255, 243, 224))
+            oknoBraku?.getButton(AlertDialog.BUTTON_POSITIVE)?.textSize = 20f
+        } catch (e: Exception) {}
     }
 
     override fun koniec(tekst: String) {
@@ -5224,7 +5251,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         return b.toString()
     }
 
-    private fun wczytajListe(tekst: String) {
+    private fun wczytajListe(tekst: String, aktualizacja: Boolean = false) {
         val nowa = mutableListOf<Pozycja>()
         try {
             for (l in tekst.split("\n").drop(1)) {
@@ -5246,16 +5273,38 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
             tWynik.setTextColor(czerwony)
             return
         }
+        if (aktualizacja) {
+            // zeskanowane sztuki przechodzą do tej samej pozycji nowej listy (wpis wg kodu - rozmiar mógł się zmienić)
+            val zostaja = mutableSetOf<Int>()
+            for (st in lista) for (sz in st.skany) {
+                val np = nowa.firstOrNull { it.nazwa == st.nazwa } ?: continue
+                val w = klucze(sz.kod).firstNotNullOfOrNull { np.wpisy[it] } ?: sz.wpis
+                val n = Sztuka(w, sz.nr, sz.kod)
+                n.ok = sz.ok
+                np.skany.add(n)
+                zostaja.add(sz.nr)
+            }
+            for (np in nowa) np.uwaga = przelicUwage(np)
+            val c = cofanie.filter { it in zostaja }
+            cofanie.clear()
+            cofanie.addAll(c)
+        } else {
+            cofanie.clear()
+        }
         lista.clear()
         lista.addAll(nowa)
-        cofanie.clear()
         listaTekst = tekst
         maListe = true
         ton?.startTone(ToneGenerator.TONE_PROP_BEEP2, 250)
-        tKod.text = "Lista: ${lista.size} poz."
+        tKod.text = (if (aktualizacja) "Lista zaktualizowana: " else "Lista: ") + "${lista.size} poz."
         tKod.setTextColor(niebieski)
-        tWynik.text = "Idź do magazynu i skanuj kartony"
-        tWynik.setTextColor(szary)
+        if (aktualizacja) {
+            tWynik.text = "Komputer zmienił listę - zeskanowane sztuki zostały"
+            tWynik.setTextColor(niebieski)
+        } else {
+            tWynik.text = "Idź do magazynu i skanuj kartony"
+            tWynik.setTextColor(szary)
+        }
         pokazListe()
     }
 
