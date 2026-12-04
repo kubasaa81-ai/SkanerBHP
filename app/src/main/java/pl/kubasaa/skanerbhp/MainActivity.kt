@@ -870,30 +870,33 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
             t.text = "Komputer: " + p[2]
             t.setTextColor(if (p[1] == "4") czerwony else kolor)
             when (p[1]) {
-                "2" -> ton?.startTone(ToneGenerator.TONE_SUP_ERROR, 300)          // błąd
+                "2" -> { ton?.startTone(ToneGenerator.TONE_SUP_ERROR, 300); pokazOknoKomputera("\u2716  NIE WYDANO", p[2], Color.rgb(255, 235, 238)) }   // błąd
                 "3" -> ton?.startTone(ToneGenerator.TONE_PROP_ACK, 150)           // uwaga (np. inny rozmiar niż ostatnio) - bez dźwięku błędu
-                "4" -> { ton?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 600); pokazBrakWMagazynie(p[2]) }
+                "4" -> { ton?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 600)
+                         pokazOknoKomputera("\u26A0  BRAK W MAGAZYNIE", p[2].removePrefix("BRAK W MAGAZYNIE wg programu: "), Color.rgb(255, 243, 224)) }
             }
         }
     }
 
-    // kolor 4 z komputera: sztuki nie ma w magazynie wg programu - duży komunikat (jeden naraz)
-    private var oknoBraku: AlertDialog? = null
-    private fun pokazBrakWMagazynie(tekst: String) {
-        try { oknoBraku?.dismiss() } catch (e: Exception) {}
+    // błąd (kolor 2) i brak w magazynie (kolor 4) z komputera - dodatkowe okno na środku ekranu, do kliknięcia OK
+    // (jedno naraz - nowe zastępuje poprzednie)
+    private var oknoKomputera: AlertDialog? = null
+    private fun pokazOknoKomputera(tytul: String, tekst: String, tlo: Int) {
+        if (isFinishing) return
+        try { oknoKomputera?.dismiss() } catch (e: Exception) {}
         val t = TextView(this)
-        t.text = tekst.removePrefix("BRAK W MAGAZYNIE wg programu: ")
+        t.text = tekst.removePrefix("\u2716").trim()
         t.textSize = 20f
         t.setTextColor(Color.rgb(33, 33, 33))
         t.setPadding(dp(20), dp(12), dp(20), dp(8))
-        oknoBraku = AlertDialog.Builder(this)
-            .setTitle("\u26A0  BRAK W MAGAZYNIE")
+        oknoKomputera = AlertDialog.Builder(this)
+            .setTitle(tytul)
             .setView(t)
             .setPositiveButton("OK", null)
             .show()
         try {
-            oknoBraku?.window?.decorView?.setBackgroundColor(Color.rgb(255, 243, 224))
-            oknoBraku?.getButton(AlertDialog.BUTTON_POSITIVE)?.textSize = 20f
+            oknoKomputera?.window?.decorView?.setBackgroundColor(tlo)
+            oknoKomputera?.getButton(AlertDialog.BUTTON_POSITIVE)?.textSize = 20f
         } catch (e: Exception) {}
     }
 
