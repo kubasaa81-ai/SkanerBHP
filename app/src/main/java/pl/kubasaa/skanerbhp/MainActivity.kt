@@ -271,6 +271,18 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         if (ok) zrobZdjecieChem() else Toast.makeText(this, "Bez zgody na aparat - wybierz zdjęcie z galerii", Toast.LENGTH_LONG).show()
     }
 
+    // audyt AED: zdjęcie tabliczki defibrylatora / opakowania elektrod -> model, nr seryjny, data ważności
+    private class OdczytAed(val model: String, val sn: String, val data: String, val pediatryczne: Boolean, val skad: String)
+    private var plikAed: File? = null
+    private var celAed: ((OdczytAed) -> Unit)? = null
+    private val aparatAed = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = plikAed
+        if (ok && f != null && f.exists() && f.length() > 0) odczytajZdjecieAed(f)
+    }
+    private val prosbaKameraAed = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) zrobZdjecieAed() else Toast.makeText(this, "Bez zgody na aparat nie odczytam danych - wpisz ręcznie", Toast.LENGTH_LONG).show()
+    }
+
     // maszyny - pomiary: lista z komputera maszyny/lista.txt, przypisania maszyny/powiazania.txt ("idZ|P/R/X|id,id")
     private class ZrodloM(val id: Int, val kod: String, val nazwa: String, val typ: String, val nrInw: String, val idM: Int, val opisM: String, val poza: Boolean)
     private class MaszynaK(val id: Int, val kod: String, val nrInw: String, val nrWewn: String, val nazwa: String, val typ: String, val miejsce: String)
@@ -4920,6 +4932,9 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         wm.addView(eSn, lp(1f, 8))
         karta.addView(wm)
         val t1 = tekst("Elektrody ważne do (DD.MM.RRRR):", 17f, Color.rgb(69, 90, 100), true)
+        val bAparat = przycisk("Odczytaj z aparatu: model, nr seryjny, ważność elektrod", Color.rgb(0, 121, 107), 16f) { zrobZdjecieAed() }
+        karta.addView(bAparat, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).also { it.topMargin = dp(8) })
+        karta.addView(tekst("Zdjęcie tabliczki AED (z tyłu / pod klapką) albo opakowania elektrod - kod kreskowy i napisy. Można kilka zdjęć po kolei.", 13f, Color.rgb(96, 125, 139)))
         t1.setPadding(0, dp(12), 0, 0)
         karta.addView(t1)
         val eEl = EditText(this)
@@ -4935,6 +4950,23 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         poleDatyPl(ePed)
         ePed.setText(dataPlAud(u?.ped ?: o.pedDo))
         karta.addView(ePed)
+        celAed = { od ->
+            val co = mutableListOf<String>()
+            if (od.model.isNotEmpty()) { eModel.setText(od.model); co.add("model: ${od.model}") }
+            if (od.sn.isNotEmpty()) { eSn.setText(od.sn); co.add("nr seryjny: ${od.sn}") }
+            if (od.data.isNotEmpty()) {
+                val pole = if (od.pediatryczne) ePed else eEl
+                pole.setText(dataPlAud(od.data))
+                co.add((if (od.pediatryczne) "elektrody pediatryczne" else "elektrody") + " ważne do ${dataPlAud(od.data)}")
+            }
+            AlertDialog.Builder(this)
+                .setTitle(if (co.isEmpty()) "Nic nie odczytano" else "Odczytano z aparatu")
+                .setMessage(if (co.isEmpty()) "Nie znalazłem modelu, numeru ani daty. Zrób zdjęcie bliżej, ostro i bez odblasku albo wpisz ręcznie."
+                            else co.joinToString("\n") + "\n\nSprawdź i popraw, jeśli coś się nie zgadza." + (if (od.skad.isNotEmpty()) "\n(${od.skad})" else ""))
+                .setPositiveButton("OK", null)
+                .setNeutralButton("Następne zdjęcie") { _, _ -> zrobZdjecieAed() }
+                .show()
+        }
         // trzy pytania TAK / NIE - przycisk zmienia stan
         val stany = booleanArrayOf(u?.bat ?: false, u?.elS ?: false, u?.uszk ?: false)
         val pyt = listOf("Sygnalizuje wymianę BATERII?", "Sygnalizuje wymianę / brak ELEKTROD?", "Elektrody niepodłączone albo uszkodzone opakowanie?")
@@ -5189,6 +5221,150 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
 
     private fun dataPlAud(iso: String): String =
         if (iso.length >= 10 && iso[4] == '-') "${iso.substring(8, 10)}.${iso.substring(5, 7)}.${iso.substring(0, 4)}" else iso
+
+    // ---- AED: zdjęcie -> kod kreskowy (GS1: 17 = data ważności, 21 = nr seryjny) + rozpoznany tekst
+    private fun zrobZdjecieAed() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            prosbaKameraAed.launch(Manifest.permission.CAMERA)
+            return
+        }
+        try {
+            val f = File(cacheDir, "aparat_aed.jpg")
+            if (f.exists()) f.delete()
+            plikAed = f
+            aparatAed.launch(FileProvider.getUriForFile(this, "$packageName.pliki", f))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Nie udało się otworzyć aparatu: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun odczytajZdjecieAed(f: File) {
+        Toast.makeText(this, "Czytam zdjęcie...", Toast.LENGTH_SHORT).show()
+        watekKamery.execute {
+            val bmp = try { wczytajObraz({ f.inputStream() }, 2400) } catch (e: Exception) { null }
+            if (bmp == null) {
+                runOnUiThread { celAed?.invoke(OdczytAed("", "", "", false, "")) }
+                return@execute
+            }
+            val obraz = InputImage.fromBitmap(bmp, 0)
+            val kody = mutableListOf<String>()
+            BarcodeScanning.getClient().process(obraz)
+                .addOnSuccessListener { lista -> for (b in lista) b.rawValue?.let { if (it.isNotBlank()) kody.add(it) } }
+                .addOnCompleteListener {
+                    rozpoznawanie.process(obraz)
+                        .addOnSuccessListener { w -> celAed?.invoke(analizujAed(kody, w.text)) }
+                        .addOnFailureListener { celAed?.invoke(analizujAed(kody, "")) }
+                }
+        }
+    }
+
+    private fun ostatniDzienAed(r: Int, m: Int): Int {
+        val c = java.util.Calendar.getInstance()
+        c.set(r, m - 1, 1)
+        return c.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+    }
+
+    private fun isoAed(r: Int, m: Int, d: Int): String? {
+        if (r !in 2000..2100 || m !in 1..12) return null
+        val dz = if (d == 0) ostatniDzienAed(r, m) else d
+        if (dz !in 1..ostatniDzienAed(r, m)) return null
+        return "%04d-%02d-%02d".format(r, m, dz)
+    }
+
+    // GS1 (DataMatrix / GS1-128 na opakowaniu elektrod): 01 GTIN(14), 11/17 data RRMMDD, 10 partia, 21 nr seryjny
+    private fun gs1Aed(surowy: String): Map<String, String> {
+        val w = mutableMapOf<String, String>()
+        var t = surowy.removePrefix("]d2").removePrefix("]C1").removePrefix("]Q3").removePrefix("\u001d")
+        if (t.contains("(")) {
+            Regex("\\((\\d{2,4})\\)([^(]+)").findAll(t).forEach { w[it.groupValues[1]] = it.groupValues[2].trim() }
+            return w
+        }
+        val stale = mapOf("01" to 14, "02" to 14, "11" to 6, "13" to 6, "15" to 6, "17" to 6, "20" to 2)
+        var bezp = 0
+        while (t.length >= 2 && bezp++ < 12) {
+            val ai = t.substring(0, 2)
+            val dl = stale[ai]
+            if (dl != null) {
+                if (t.length < 2 + dl) break
+                w[ai] = t.substring(2, 2 + dl)
+                t = t.substring(2 + dl)
+            } else if (ai == "10" || ai == "21") {
+                val k = t.indexOf('\u001d', 2)
+                w[ai] = if (k < 0) t.substring(2) else t.substring(2, k)
+                t = if (k < 0) "" else t.substring(k + 1)
+            } else break
+            t = t.trimStart('\u001d')
+        }
+        return w
+    }
+
+    private fun analizujAed(kody: List<String>, tekstOcr: String): OdczytAed {
+        val ocr = tekstOcr.uppercase()
+        val skad = mutableListOf<String>()
+        var data = ""
+        var sn = ""
+        // 1. kody kreskowe
+        for (k in kody) {
+            val jestGs1 = k.startsWith("]") || k.contains('\u001d') || k.startsWith("(") ||
+                (k.length >= 18 && (k.startsWith("01") || k.startsWith("02")) && k.substring(0, 16).all { it.isDigit() })
+            val g = if (jestGs1) gs1Aed(k) else emptyMap()
+            val d17 = g["17"]
+            if (g["17"] == null && !g["21"].isNullOrBlank() && sn.isEmpty()) { sn = g["21"]!!.trim(); skad.add("nr seryjny z kodu UDI (21)") }
+            if (d17 != null && d17.length == 6 && data.isEmpty()) {
+                isoAed(2000 + d17.substring(0, 2).toInt(), d17.substring(2, 4).toInt(), d17.substring(4, 6).toInt())?.let { data = it; skad.add("data z kodu GS1") }
+            }
+            if (g.isEmpty() && sn.isEmpty() && !k.startsWith("http", true) && k.length in 5..30 && k.all { it.isLetterOrDigit() || it == '-' }) {
+                sn = k.trim(); skad.add("nr seryjny z kodu kreskowego")
+            }
+        }
+        // GS1 przepisany w tekście: (17)280229
+        if (data.isEmpty()) Regex("\\(17\\)\\s*(\\d{2})(\\d{2})(\\d{2})").find(ocr)?.let {
+            isoAed(2000 + it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].toInt())?.let { d -> data = d; skad.add("data z napisu (17)") }
+        }
+        // 2. nr seryjny z napisu: SN / S/N / SERIAL NO / NR SERYJNY
+        if (sn.isEmpty()) Regex("(?:\\bS\\s?/?\\s?N\\b|SERIAL\\s*(?:NO|NUMBER|#)?|NR\\.?\\s*SERYJNY|NUMER\\s*SERYJNY)\\s*[:#.]?\\s*([A-Z0-9][A-Z0-9\\-]{4,24})").find(ocr)?.let {
+            sn = it.groupValues[1]; skad.add("nr seryjny z napisu")
+        }
+        // 3. data z napisu: przy EXP / USE BY / WAŻNE DO, inaczej najpóźniejsza data (produkcji jest wcześniej)
+        if (data.isEmpty()) {
+            val daty = mutableListOf<Pair<String, Boolean>>()       // iso, przy słowie "ważne"
+            for (linia in ocr.split("\n")) {
+                val przyExp = Regex("EXP|USE\\s*BY|BEST\\s*BEFORE|WA[ZŻ]N|U[ZŻ]Y[CĆ]\\s*DO|TERMIN|INSTALL\\s*BEFORE").containsMatchIn(linia)
+                Regex("(20\\d{2})[-./ ](\\d{1,2})[-./ ](\\d{1,2})\\b").findAll(linia).forEach { m ->
+                    isoAed(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())?.let { daty.add(it to przyExp) } }
+                Regex("\\b(\\d{1,2})[-./](\\d{1,2})[-./](20\\d{2})\\b").findAll(linia).forEach { m ->
+                    isoAed(m.groupValues[3].toInt(), m.groupValues[2].toInt(), m.groupValues[1].toInt())?.let { daty.add(it to przyExp) } }
+                Regex("(20\\d{2})[-./](\\d{1,2})(?![-./\\d])").findAll(linia).forEach { m ->
+                    isoAed(m.groupValues[1].toInt(), m.groupValues[2].toInt(), 0)?.let { daty.add(it to przyExp) } }
+                Regex("(?<![\\d./-])(\\d{1,2})[-./](20\\d{2})\\b").findAll(linia).forEach { m ->
+                    isoAed(m.groupValues[2].toInt(), m.groupValues[1].toInt(), 0)?.let { daty.add(it to przyExp) } }
+            }
+            val wybor = daty.filter { it.second }.maxByOrNull { it.first } ?: daty.maxByOrNull { it.first }
+            if (wybor != null) { data = wybor.first; skad.add(if (wybor.second) "data przy EXP / ważne do" else "najpóźniejsza data z napisu") }
+        }
+        // 4. model - znane defibrylatory
+        val modele = listOf(
+            "ZOLL\\s*AED\\s*3|AED\\s*3\\b" to "ZOLL AED 3", "AED\\s*PLUS" to "ZOLL AED Plus",
+            "\\bFRX\\b|FR\\s*X\\b" to "Philips HeartStart FRx", "\\bHS1\\b" to "Philips HeartStart HS1",
+            "ON\\s*SITE" to "Philips HeartStart OnSite", "\\bFR3\\b" to "Philips HeartStart FR3",
+            "POWERHEART.*G5|\\bG5\\b.*AED" to "Cardiac Science Powerheart G5", "POWERHEART.*G3|\\bG3\\b.*AED" to "Cardiac Science Powerheart G3",
+            "LIFELINE\\s*VIEW" to "Defibtech Lifeline VIEW", "LIFELINE\\s*AUTO" to "Defibtech Lifeline AUTO", "LIFELINE" to "Defibtech Lifeline",
+            "FRED\\s*PA-?\\s*1" to "Schiller FRED PA-1", "EASYPORT" to "Schiller FRED easyport",
+            "BENEHEART\\s*C1A?" to "Mindray BeneHeart C1", "BENEHEART\\s*C2" to "Mindray BeneHeart C2", "BENEHEART\\s*D1" to "Mindray BeneHeart D1",
+            "LIFEPAK\\s*CR\\s*2|LIFEPAK\\s*CR2" to "LIFEPAK CR2", "LIFEPAK\\s*CR\\s*PLUS" to "LIFEPAK CR Plus",
+            "LIFEPAK\\s*1000" to "LIFEPAK 1000", "LIFEPAK\\s*500" to "LIFEPAK 500",
+            "PAD\\s*350\\s*P" to "HeartSine samaritan PAD 350P", "PAD\\s*360\\s*P" to "HeartSine samaritan PAD 360P",
+            "PAD\\s*450\\s*P" to "HeartSine samaritan PAD 450P", "PAD\\s*500\\s*P" to "HeartSine samaritan PAD 500P",
+            "HEARTSAVE" to "Primedic HeartSave", "DEFIGARD" to "Schiller Defigard", "CORPULS" to "corpuls AED", "I-?PAD\\s*(SP|NF)\\s*\\d*" to "CU Medical i-PAD")
+        var model = ""
+        for ((wz, nazwa) in modele) if (Regex(wz).containsMatchIn(ocr)) { model = nazwa; break }
+        if (model.isNotEmpty()) skad.add("model z napisu")
+        // opakowanie elektrod: wtedy nr seryjny z kodu to nie numer defibrylatora
+        val elektrody = Regex("ELECTRODE|ELEKTROD|PADS|PAD-PAK|PEDI-PAK|CPR-D|STAT-PADZ").containsMatchIn(ocr)
+        if (elektrody && data.isNotEmpty() && skad.any { it.startsWith("data z kodu") }) sn = ""
+        val ped = Regex("PEDIATR|PAEDIATR|INFANT|CHILD|DZIEC|DZIEĆ|PEDI-PAK").containsMatchIn(ocr)
+        return OdczytAed(model, sn, data, ped && data.isNotEmpty(), skad.joinToString(", "))
+    }
 
     // pole daty DD.MM.RRRR na klawiaturze z cyframi:
     //  - same cyfry: kropki wstawiają się same (29022028 -> 29.02.2028)
