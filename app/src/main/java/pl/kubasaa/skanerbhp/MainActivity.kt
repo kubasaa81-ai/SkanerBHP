@@ -4042,19 +4042,18 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         val c = java.util.Calendar.getInstance()
         edD.setText(String.format("%02d.%02d.%04d", c.get(java.util.Calendar.DAY_OF_MONTH), c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.YEAR)))
         edD.textSize = 18f
-        edD.inputType = InputType.TYPE_CLASS_DATETIME
+        poleDatyPl(edD)
         k.addView(edD)
         val bn = przycisk("Załóż kontrolę", Color.rgb(0, 121, 107), 18f) {
             if (przyczynyKon.isEmpty()) {
                 Toast.makeText(this, "Brak listy przyczyn - otwórz Program BHP", Toast.LENGTH_LONG).show()
                 return@przycisk
             }
-            val dt = Regex("^(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4})$").find(edD.text.toString().trim())
-            if (dt == null) {
-                Toast.makeText(this, "Datę wpisz jako DD.MM.RRRR", Toast.LENGTH_LONG).show()
+            val iso = isoZPlAud(edD.text.toString())
+            if (iso == null) {
+                Toast.makeText(this, "Datę wpisz jako DD.MM.RRRR (same cyfry - kropki wstawią się same)", Toast.LENGTH_LONG).show()
                 return@przycisk
             }
-            val iso = "${dt.groupValues[3]}-${dt.groupValues[2].padStart(2, '0')}-${dt.groupValues[1].padStart(2, '0')}"
             val prz = przyczynyKon[spP.selectedItemPosition.coerceAtLeast(0)]
             val zaloz = {
                 dodajZlecenieKon("N", m.id, prz.first, iso)
@@ -4498,7 +4497,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         k.addView(td)
         val eData = EditText(this)
         eData.textSize = 20f
-        eData.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_DATE
+        poleDatyPl(eData)
         eData.setText(dataPlAud(rob?.data ?: dzisIsoAud()))
         k.addView(eData)
         val to = tekst("Osoba odpowiedzialna (kierownik / mistrz)", 15f, kolor, true)
@@ -4888,7 +4887,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         kol.addView(tD)
         val eD = EditText(this)
         eD.textSize = 22f
-        eD.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_DATE
+        poleDatyPl(eD)
         eD.hint = "np. 31.10.2026"
         kol.addView(eD)
         okno("Po terminie", w.nazwa, kol, listOf(
@@ -4925,7 +4924,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         karta.addView(t1)
         val eEl = EditText(this)
         eEl.textSize = 22f
-        eEl.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_DATE
+        poleDatyPl(eEl)
         eEl.setText(dataPlAud(u?.el ?: o.elDo))
         karta.addView(eEl)
         val t2 = tekst("Elektrody pediatryczne ważne do (jeśli są):", 17f, Color.rgb(69, 90, 100), true)
@@ -4933,7 +4932,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         karta.addView(t2)
         val ePed = EditText(this)
         ePed.textSize = 22f
-        ePed.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_DATE
+        poleDatyPl(ePed)
         ePed.setText(dataPlAud(u?.ped ?: o.pedDo))
         karta.addView(ePed)
         // trzy pytania TAK / NIE - przycisk zmienia stan
@@ -5191,8 +5190,47 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     private fun dataPlAud(iso: String): String =
         if (iso.length >= 10 && iso[4] == '-') "${iso.substring(8, 10)}.${iso.substring(5, 7)}.${iso.substring(0, 4)}" else iso
 
+    // pole daty DD.MM.RRRR na klawiaturze z samymi cyframi (Samsung nie ma tam kropki):
+    // wpisujesz same cyfry, kropki wstawiają się same (29022028 -> 29.02.2028); kasowanie działa normalnie
+    private fun poleDatyPl(e: EditText) {
+        e.inputType = InputType.TYPE_CLASS_NUMBER
+        e.filters = arrayOf(android.text.InputFilter.LengthFilter(10))
+        if (e.hint.isNullOrEmpty()) e.hint = "DD.MM.RRRR"
+        e.addTextChangedListener(object : TextWatcher {
+            private var zmieniam = false
+            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(t: Editable?) {
+                if (zmieniam || t == null) return
+                val teraz = t.toString()
+                val kursor = e.selectionEnd.coerceIn(0, teraz.length)
+                val cyfrPrzed = teraz.substring(0, kursor).count { it.isDigit() }
+                val cyfry = teraz.filter { it.isDigit() }.take(8)
+                val sb = StringBuilder()
+                for ((i, ch) in cyfry.withIndex()) {
+                    if (i == 2 || i == 4) sb.append('.')
+                    sb.append(ch)
+                }
+                val nowy = sb.toString()
+                if (nowy == teraz) return
+                zmieniam = true
+                t.replace(0, t.length, nowy)
+                zmieniam = false
+                // kursor za tą samą liczbą cyfr co przed zmianą
+                var poz = 0
+                var n = 0
+                while (poz < nowy.length && n < cyfrPrzed) {
+                    if (nowy[poz].isDigit()) n++
+                    poz++
+                }
+                try { e.setSelection(poz.coerceIn(0, nowy.length)) } catch (_: Exception) { }
+            }
+        })
+    }
+
     private fun isoZPlAud(s: String): String? {
-        val m = Regex("^\\s*(\\d{1,2})[.\\-/](\\d{1,2})[.\\-/](\\d{4})\\s*$").find(s) ?: return null
+        val tylkoCyfry = Regex("^\\s*(\\d{2})(\\d{2})(\\d{4})\\s*$").find(s)      // 29022028
+        val m = tylkoCyfry ?: Regex("^\\s*(\\d{1,2})[.\\-/](\\d{1,2})[.\\-/](\\d{4})\\s*$").find(s) ?: return null
         val d = m.groupValues[1].toInt()
         val mm = m.groupValues[2].toInt()
         val r = m.groupValues[3].toInt()
