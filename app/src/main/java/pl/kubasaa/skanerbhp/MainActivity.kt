@@ -5190,10 +5190,16 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     private fun dataPlAud(iso: String): String =
         if (iso.length >= 10 && iso[4] == '-') "${iso.substring(8, 10)}.${iso.substring(5, 7)}.${iso.substring(0, 4)}" else iso
 
-    // pole daty DD.MM.RRRR na klawiaturze z samymi cyframi (Samsung nie ma tam kropki):
-    // wpisujesz same cyfry, kropki wstawiają się same (29022028 -> 29.02.2028); kasowanie działa normalnie
+    // pole daty DD.MM.RRRR na klawiaturze z cyframi:
+    //  - same cyfry: kropki wstawiają się same (29022028 -> 29.02.2028)
+    //  - kropka z klawiatury też działa (także przecinek / minus / ukośnik = kropka); "1." -> "01."
+    //  - własny KeyListener: zwykły numeryczny (polska klawiatura) odrzucał kropkę - także tę wstawianą przez program
     private fun poleDatyPl(e: EditText) {
         e.inputType = InputType.TYPE_CLASS_NUMBER
+        e.keyListener = object : android.text.method.NumberKeyListener() {
+            override fun getAcceptedChars(): CharArray = "0123456789.,-/".toCharArray()
+            override fun getInputType(): Int = InputType.TYPE_CLASS_NUMBER
+        }
         e.filters = arrayOf(android.text.InputFilter.LengthFilter(10))
         if (e.hint.isNullOrEmpty()) e.hint = "DD.MM.RRRR"
         e.addTextChangedListener(object : TextWatcher {
@@ -5204,28 +5210,47 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
                 if (zmieniam || t == null) return
                 val teraz = t.toString()
                 val kursor = e.selectionEnd.coerceIn(0, teraz.length)
+                val naKoncu = kursor >= teraz.length
                 val cyfrPrzed = teraz.substring(0, kursor).count { it.isDigit() }
-                val cyfry = teraz.filter { it.isDigit() }.take(8)
-                val sb = StringBuilder()
-                for ((i, ch) in cyfry.withIndex()) {
-                    if (i == 2 || i == 4) sb.append('.')
-                    sb.append(ch)
-                }
-                val nowy = sb.toString()
+                val nowy = formatujDatePl(teraz)
                 if (nowy == teraz) return
                 zmieniam = true
                 t.replace(0, t.length, nowy)
                 zmieniam = false
-                // kursor za tą samą liczbą cyfr co przed zmianą
-                var poz = 0
-                var n = 0
-                while (poz < nowy.length && n < cyfrPrzed) {
-                    if (nowy[poz].isDigit()) n++
-                    poz++
+                var poz = nowy.length
+                if (!naKoncu) {
+                    poz = 0
+                    var n = 0
+                    while (poz < nowy.length && n < cyfrPrzed) {
+                        if (nowy[poz].isDigit()) n++
+                        poz++
+                    }
                 }
                 try { e.setSelection(poz.coerceIn(0, nowy.length)) } catch (_: Exception) { }
             }
         })
+    }
+
+    // dzień (2) . miesiąc (2) . rok (4); separator wpisany ręcznie dopełnia pole zerem ("1." -> "01.")
+    private fun formatujDatePl(s: String): String {
+        val pola = arrayOf(StringBuilder(), StringBuilder(), StringBuilder())
+        val max = intArrayOf(2, 2, 4)
+        var f = 0
+        for (ch in s) {
+            if (ch.isDigit()) {
+                if (f < 2 && pola[f].length >= max[f]) f++
+                if (pola[f].length < max[f]) pola[f].append(ch)
+            } else if (ch == '.' || ch == ',' || ch == '-' || ch == '/') {
+                if (f < 2 && pola[f].isNotEmpty() && pola[f].toString() != "0") {
+                    if (pola[f].length == 1) pola[f].insert(0, '0')
+                    f++
+                }
+            }
+        }
+        val sb = StringBuilder(pola[0])
+        if (f >= 1) sb.append('.').append(pola[1])
+        if (f >= 2) sb.append('.').append(pola[2])
+        return sb.toString()
     }
 
     private fun isoZPlAud(s: String): String? {
