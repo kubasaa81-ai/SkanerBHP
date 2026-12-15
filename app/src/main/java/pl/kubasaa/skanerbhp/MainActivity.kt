@@ -327,6 +327,21 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     private var tytulZap = ""
     private var biezacyZap = 0
     private val folderZap: File by lazy { File(filesDir, "zapomogi").apply { mkdirs() } }
+
+    // wypadki - referowanie na zebraniu (dane z Programu BHP, bez nazwisk)
+    private class ZdWyp(val data: String, val praca: Boolean, val flaga: String, val ciezki: Boolean, val smiertelny: Boolean,
+                        val zbiorowy: Boolean, val dni: Int?, val wydzial: String, val skutek: String)
+    @Volatile private var wersjaWsk = "0"
+    private var stanNaWsk = ""
+    private var zdWsk: List<ZdWyp> = emptyList()
+    private var zatrWsk: Map<Int, Int> = emptyMap()
+    private var rokWsk = 0
+    private var miesWsk = 0
+    private lateinit var ekranWsk: LinearLayout
+    private lateinit var kontWsk: LinearLayout
+    private lateinit var tMiesWsk: TextView
+    private lateinit var przewWsk: ScrollView
+    private val plikWsk: File by lazy { File(filesDir, "wskazniki.txt") }
     private lateinit var ekranWypMenu: LinearLayout
     private lateinit var ekranZap: LinearLayout
     private lateinit var tTytulZap: TextView
@@ -474,6 +489,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         zbudujMaszynyMenu()
         zbudujWypadkiMenu()
         zbudujZapomogi()
+        zbudujWskazniki()
         zbudujAudyty()
         pokazStart()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
@@ -495,7 +511,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
                     "obszary" -> pokazRodzajeAud()
                     else -> pokazStart()
                 }
-                "ZDJECIA", "ZAPOMOGI" -> pokazWypadkiMenu()
+                "ZDJECIA", "ZAPOMOGI", "WSKAZNIKI" -> pokazWypadkiMenu()
                 else -> pokazStart()
             }
         }
@@ -2466,7 +2482,8 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         runOnUiThread { pokazStan() }
         return "STAN|$tryb|$wersjaListyChem|${zdjeciaChem().size}|$wersjaListyM|${powiazaniaMasz().size}|$wersjaSprawWyp|${plikiZdjec().size}" +
             "|${idListyKom.ifBlank { "0" }}|${licznikOcenKom()}|${wersjaKon.ifBlank { "0" }}|${ileOdpKon()}" +
-            "|${idListyZap.ifBlank { "0" }}|${licznikDecZap()}|${wersjaAud.ifBlank { "0" }}|${ileGotowychAud()}"
+            "|${idListyZap.ifBlank { "0" }}|${licznikDecZap()}|${wersjaAud.ifBlank { "0" }}|${ileGotowychAud()}" +
+            "|${wersjaWsk.ifBlank { "0" }}"
     }
 
     private fun zrobZdjecieChem() {
@@ -3217,6 +3234,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         ekranWypMenu.addView(w1)
         ekranWypMenu.addView(przycisk("Zdjęcia z wypadku", czerwony, 22f) { pokazZdjecia() }, lpPelny(18))
         ekranWypMenu.addView(przycisk("Zapomogi - posiedzenie komisji", Color.rgb(106, 27, 154), 20f) { pokazZapomogi() }, lpPelny(12))
+        ekranWypMenu.addView(przycisk("Referowanie o wypadkach - zebranie", Color.rgb(0, 105, 92), 20f) { pokazWskazniki() }, lpPelny(12))
     }
 
     private fun pokazWypadkiMenu() {
@@ -3490,6 +3508,231 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
                 Toast.makeText(this, "✔ Program BHP zapisał decyzje komisji", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    //  REFEROWANIE O WYPADKACH - raz w miesiącu na zebraniu: wypadki w poprzednim miesiącu i od początku roku.
+    //  Program BHP otwarty sam wysyła dane (POST /wskazniki): data, przy pracy / w drodze, uznany / w toku / nieuznany,
+    //  ciężki / śmiertelny / zbiorowy, dni niezdolności, wydział, krótki rodzaj urazu - bez nazwisk.
+    //  Telefon liczy: wybrany miesiąc, od początku roku, ten sam okres roku poprzedniego, dni bez wypadku,
+    //  wskaźnik częstości i gotowy tekst do odczytania.
+    // ------------------------------------------------------------------
+    private val miesiaceM = listOf("Styczeń", "Luty", "Marzec", "Kwiecień", "Maj", "Czerwiec", "Lipiec", "Sierpień",
+        "Wrzesień", "Październik", "Listopad", "Grudzień")
+    private val miesiaceMsc = listOf("styczniu", "lutym", "marcu", "kwietniu", "maju", "czerwcu", "lipcu", "sierpniu",
+        "wrześniu", "październiku", "listopadzie", "grudniu")
+
+    private fun zbudujWskazniki() {
+        val kolor = Color.rgb(0, 105, 92)
+        ekranWsk = LinearLayout(this)
+        ekranWsk.orientation = LinearLayout.VERTICAL
+        ekranWsk.setPadding(dp(12), dp(12), dp(12), dp(12))
+        ekranWsk.setBackgroundColor(Color.rgb(245, 248, 252))
+        val w1 = wiersz()
+        w1.addView(przycisk("← Wypadki", szary) { pokazWypadkiMenu() })
+        w1.addView(tekst("  Referowanie", 20f, kolor, true), lp(1f))
+        w1.addView(przycisk("Zakończ", czerwony) { zakoncz() })
+        ekranWsk.addView(w1)
+        val w2 = wiersz()
+        w2.addView(przycisk("←", niebieski, 22f) { zmienMiesWsk(-1) }, LinearLayout.LayoutParams(dp(64), dp(56)))
+        tMiesWsk = tekst("", 22f, kolor, true)
+        tMiesWsk.gravity = Gravity.CENTER
+        w2.addView(tMiesWsk, lp(1f))
+        w2.addView(przycisk("→", niebieski, 22f) { zmienMiesWsk(1) }, LinearLayout.LayoutParams(dp(64), dp(56)))
+        val p2 = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        p2.topMargin = dp(10)
+        ekranWsk.addView(w2, p2)
+        kontWsk = LinearLayout(this)
+        kontWsk.orientation = LinearLayout.VERTICAL
+        kontWsk.setPadding(0, dp(6), 0, dp(12))
+        przewWsk = ScrollView(this)
+        przewWsk.addView(kontWsk)
+        ekranWsk.addView(przewWsk, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        try { if (plikWsk.exists()) przetworzWsk(plikWsk.readText(Charsets.UTF_8)) } catch (e: Exception) {}
+    }
+
+    private fun pokazWskazniki() {
+        zatrzymajKamere()
+        tryb = "WSKAZNIKI"
+        val c = java.util.Calendar.getInstance()
+        c.add(java.util.Calendar.MONTH, -1)                  // domyślnie poprzedni miesiąc
+        rokWsk = c.get(java.util.Calendar.YEAR)
+        miesWsk = c.get(java.util.Calendar.MONTH) + 1
+        setContentView(ekranWsk)
+        rysujWsk()
+        pokazStan()
+    }
+
+    private fun zmienMiesWsk(o: Int) {
+        var m = miesWsk + o
+        var r = rokWsk
+        if (m < 1) { m = 12; r-- }
+        if (m > 12) { m = 1; r++ }
+        val dzis = java.util.Calendar.getInstance()
+        val teraz = dzis.get(java.util.Calendar.YEAR) * 12 + dzis.get(java.util.Calendar.MONTH) + 1
+        if (r * 12 + m > teraz) return
+        if (r < dzis.get(java.util.Calendar.YEAR) - 1) return      // dane: bieżący i poprzedni rok
+        rokWsk = r
+        miesWsk = m
+        rysujWsk()
+    }
+
+    // "WSK|wersja|stan na|rok" + "Z|rok|zatrudnionych" + "W|data|P/D|U/T/N|c|s|z|dni|wydział|uraz"
+    private fun przetworzWsk(tekst: String) {
+        val linie = tekst.replace("\r", "").split("\n")
+        if (linie.isEmpty() || !linie[0].startsWith("WSK|")) return
+        val nag = linie[0].split("|")
+        val lst = mutableListOf<ZdWyp>()
+        val zatr = mutableMapOf<Int, Int>()
+        for (l in linie.drop(1)) {
+            val p = l.split("|")
+            when (p.getOrNull(0)) {
+                "W" -> if (p.size >= 10 && p[1].length >= 10) lst.add(ZdWyp(p[1].take(10), p[2] == "P", p[3].trim(), p[4].trim() == "1",
+                    p[5].trim() == "1", p[6].trim() == "1", p[7].trim().toIntOrNull(), polskie(p[8]), polskie(p[9])))
+                "Z" -> { val r = p.getOrNull(1)?.trim()?.toIntOrNull(); val n = p.getOrNull(2)?.trim()?.toIntOrNull(); if (r != null && n != null) zatr[r] = n }
+            }
+        }
+        zdWsk = lst.sortedBy { it.data }
+        zatrWsk = zatr
+        wersjaWsk = nag.getOrElse(1) { "0" }.trim()
+        stanNaWsk = nag.getOrElse(2) { "" }.trim()
+    }
+
+    // serwer: POST /wskazniki - dane z Programu BHP
+    override fun wskazniki(tekst: String) {
+        try { plikWsk.writeText(tekst, Charsets.UTF_8) } catch (e: Exception) {}
+        przetworzWsk(tekst)
+        runOnUiThread { if (tryb == "WSKAZNIKI") rysujWsk() }
+    }
+
+    private fun lWyp(n: Int): String {
+        val r10 = n % 10; val r100 = n % 100
+        return when {
+            n == 1 -> "wypadek"
+            r10 in 2..4 && r100 !in 12..14 -> "wypadki"
+            else -> "wypadków"
+        }
+    }
+
+    private fun dataPlWsk(iso: String) = if (iso.length >= 10) "${iso.substring(8, 10)}.${iso.substring(5, 7)}.${iso.substring(0, 4)}" else iso
+
+    private fun sekcjaWsk(tytul: String, kolor: Int): LinearLayout {
+        val karta = LinearLayout(this)
+        karta.orientation = LinearLayout.VERTICAL
+        karta.setPadding(dp(14), dp(12), dp(14), dp(12))
+        val tlo = GradientDrawable()
+        tlo.cornerRadius = dp(14).toFloat()
+        tlo.setColor(Color.WHITE)
+        tlo.setStroke(dp(1), Color.rgb(220, 225, 232))
+        karta.background = tlo
+        karta.addView(tekst(tytul, 16f, kolor, true))
+        val p = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        p.topMargin = dp(10)
+        kontWsk.addView(karta, p)
+        return karta
+    }
+
+    private fun liniaWsk(karta: LinearLayout, t: String, rozmiar: Float = 17f, kolor: Int = Color.rgb(33, 33, 33), gruby: Boolean = false) {
+        val v = tekst(t, rozmiar, kolor, gruby)
+        v.setPadding(0, dp(4), 0, 0)
+        v.setLineSpacing(0f, 1.1f)
+        karta.addView(v)
+    }
+
+    private fun rysujWsk() {
+        val kolor = Color.rgb(0, 105, 92)
+        tMiesWsk.text = "${miesiaceM[miesWsk - 1]} $rokWsk"
+        kontWsk.removeAllViews()
+        if (zdWsk.isEmpty() && wersjaWsk == "0") {
+            val k = sekcjaWsk("Brak danych", czerwony)
+            liniaWsk(k, "Otwórz Program BHP na komputerze (z połączonym telefonem) - dane o wypadkach przyjdą same w ciągu kilku sekund.")
+            return
+        }
+        val mm = "%04d-%02d".format(rokWsk, miesWsk)
+        val koniecMies = "$mm-31"
+        val rokS = rokWsk.toString()
+        val rokPopS = (rokWsk - 1).toString()
+        val koniecPop = "${rokWsk - 1}-%02d-31".format(miesWsk)
+        fun pracaLiczone(z: ZdWyp) = z.praca && z.flaga != "N"
+        fun drogaLiczone(z: ZdWyp) = !z.praca && z.flaga != "N"
+        val wMies = zdWsk.filter { it.data.startsWith(mm) }
+        val wRok = zdWsk.filter { it.data.startsWith(rokS) && it.data <= koniecMies }
+        val wPop = zdWsk.filter { it.data.startsWith(rokPopS) && it.data <= koniecPop }
+        val pMies = wMies.filter { pracaLiczone(it) }
+        val dMies = wMies.filter { drogaLiczone(it) }
+        val pRok = wRok.filter { pracaLiczone(it) }
+        val dRok = wRok.filter { drogaLiczone(it) }
+        val nRok = wRok.count { it.praca && it.flaga == "N" }
+        val tRok = pRok.count { it.flaga == "T" }
+        val pPop = wPop.count { pracaLiczone(it) }
+        val dPop = wPop.count { drogaLiczone(it) }
+        val ciez = pRok.count { it.ciezki }; val smier = pRok.count { it.smiertelny }; val zbior = pRok.count { it.zbiorowy }
+        val dniRok = pRok.mapNotNull { it.dni }.sum()
+
+        // 1. miesiąc
+        val k1 = sekcjaWsk("${miesiaceM[miesWsk - 1]} $rokWsk", kolor)
+        if (pMies.isEmpty()) liniaWsk(k1, "Wypadki przy pracy: brak", 22f, zielony, true)
+        else liniaWsk(k1, "Wypadki przy pracy: ${pMies.size}", 22f, czerwony, true)
+        for (z in pMies) liniaWsk(k1, "• ${dataPlWsk(z.data)}  ${z.wydzial.ifBlank { "-" }}" +
+            (if (z.skutek.isNotBlank()) "\n   ${z.skutek}" else "") +
+            (if (z.flaga == "T") "\n   (postępowanie powypadkowe w toku)" else "") +
+            (if (z.ciezki) "  CIĘŻKI" else "") + (if (z.smiertelny) "  ŚMIERTELNY" else "") + (if (z.zbiorowy) "  ZBIOROWY" else ""), 16f)
+        liniaWsk(k1, "Wypadki w drodze do / z pracy: " + (if (dMies.isEmpty()) "brak" else "${dMies.size}"), 18f,
+            if (dMies.isEmpty()) Color.rgb(33, 33, 33) else pomaranczowy, true)
+        val nMies = wMies.count { it.praca && it.flaga == "N" }
+        if (nMies > 0) liniaWsk(k1, "Zdarzenia nieuznane za wypadek przy pracy: $nMies", 15f, szary)
+
+        // 2. od początku roku
+        val ostDzien = java.util.Calendar.getInstance().let { it.set(rokWsk, miesWsk - 1, 1); it.getActualMaximum(java.util.Calendar.DAY_OF_MONTH) }
+        val k2 = sekcjaWsk("Od początku roku (01.01 - %02d.%02d.%d)".format(ostDzien, miesWsk, rokWsk), kolor)
+        liniaWsk(k2, "Wypadki przy pracy: ${pRok.size}" + (if (tRok > 0) "  (w tym $tRok w toku postępowania)" else ""), 20f, if (pRok.isEmpty()) zielony else czerwony, true)
+        if (ciez + smier + zbior > 0) liniaWsk(k2, "w tym: ciężkie $ciez, śmiertelne $smier, zbiorowe $zbior", 16f, czerwony)
+        else if (pRok.isNotEmpty()) liniaWsk(k2, "wszystkie lekkie (bez ciężkich, śmiertelnych i zbiorowych)", 15f, szary)
+        liniaWsk(k2, "Wypadki w drodze do / z pracy: ${dRok.size}", 18f, Color.rgb(33, 33, 33), true)
+        if (nRok > 0) liniaWsk(k2, "Zdarzenia nieuznane za wypadek przy pracy: $nRok", 15f, szary)
+        if (dniRok > 0) liniaWsk(k2, "Dni niezdolności do pracy (wypadki przy pracy): $dniRok", 15f)
+        val zatr = zatrWsk[rokWsk] ?: 0
+        if (zatr > 0) liniaWsk(k2, "Wskaźnik częstości (narastająco): " + "%.2f".format(pRok.size * 1000.0 / zatr).replace('.', ',') +
+            " na 1000 zatrudnionych (zatr. $zatr)", 15f)
+        liniaWsk(k2, "Ten sam okres ${rokWsk - 1} r.: przy pracy $pPop, w drodze $dPop", 15f, szary)
+
+        // 3. dni bez wypadku (od dziś)
+        val ost = zdWsk.filter { pracaLiczone(it) }.maxByOrNull { it.data }
+        val k3 = sekcjaWsk("Dni bez wypadku przy pracy", kolor)
+        if (ost != null) {
+            val dni = try {
+                val d = java.time.LocalDate.parse(ost.data)
+                java.time.temporal.ChronoUnit.DAYS.between(d, java.time.LocalDate.now())
+            } catch (e: Exception) { -1L }
+            liniaWsk(k3, if (dni >= 0) "$dni dni  (ostatni wypadek: ${dataPlWsk(ost.data)}, ${ost.wydzial.ifBlank { "-" }})" else "-", 18f, kolor, true)
+        } else liniaWsk(k3, "Brak wypadków przy pracy w ${rokWsk - 1} i $rokWsk r.", 18f, zielony, true)
+
+        // 4. gotowy tekst
+        val sb = StringBuilder()
+        sb.append("W ${miesiaceMsc[miesWsk - 1]} $rokWsk r. ")
+        if (pMies.isEmpty()) sb.append("nie odnotowano wypadków przy pracy")
+        else sb.append("odnotowano ${pMies.size} ${lWyp(pMies.size)} przy pracy (" + pMies.joinToString(", ") { it.wydzial.substringBefore(" - ").ifBlank { "-" } } + ")")
+        sb.append(if (dMies.isEmpty()) " ani wypadków w drodze do pracy lub z pracy. " else ", a w drodze do pracy lub z pracy: ${dMies.size}. ")
+        sb.append("Od początku roku odnotowano ${pRok.size} ${lWyp(pRok.size)} przy pracy")
+        if (ciez + smier + zbior == 0 && pRok.isNotEmpty()) sb.append(" (wszystkie lekkie)")
+        if (ciez + smier + zbior > 0) sb.append(" (w tym ciężkie: $ciez, śmiertelne: $smier, zbiorowe: $zbior)")
+        sb.append(" oraz ${dRok.size} ${lWyp(dRok.size)} w drodze do pracy lub z pracy. ")
+        sb.append("W tym samym okresie ${rokWsk - 1} r. było $pPop ${lWyp(pPop)} przy pracy. ")
+        if (ost != null) {
+            try {
+                val d = java.time.LocalDate.parse(ost.data)
+                val dni = java.time.temporal.ChronoUnit.DAYS.between(d, java.time.LocalDate.now())
+                sb.append("Od ostatniego wypadku przy pracy minęło $dni dni.")
+            } catch (e: Exception) {}
+        }
+        val k4 = sekcjaWsk("Do odczytania na zebraniu", kolor)
+        liniaWsk(k4, sb.toString(), 18f)
+        if (stanNaWsk.isNotBlank()) {
+            val s = tekst("Dane z Programu BHP: $stanNaWsk", 13f, szary)
+            s.setPadding(0, dp(10), 0, 0)
+            kontWsk.addView(s)
+        }
+        przewWsk.scrollTo(0, 0)
     }
 
     // ------------------------------------------------------------------

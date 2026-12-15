@@ -42,6 +42,7 @@ import java.util.concurrent.Executors
  *   POST /zapomogi        -> "ZAP|wersja|tytuł" + "Z|id|nr|stan|sprawa|data|rodzaj|osoba|dni" + "S|skutki" + "T|opis" - protokoły zapomóg
  *   GET  /zapomogi_decyzje -> "ZAD|wersja|ile" + linie "id|R/P" - decyzje komisji z telefonu (R rozpatrzona, P przeniesiona)
  *   POST /zapomogi_odebrane -> "id,id" - decyzje zapisane w bazie (telefon je usuwa)
+ *   POST /wskazniki       -> "WSK|wersja|stan na|rok" + "Z|rok|zatr" + "W|data|P/D|U/T/N|c|s|z|dni|wydział|uraz" - referowanie o wypadkach
  *   GET  /kontrole_odp    -> "KOD|ile" + "sekw|idK|czesc|poz|odp|uwagi|własna" - odpowiedzi czekające w telefonie
  *   POST /kontrole_odebrane -> "sekw,sekw" - odpowiedzi zapisane w bazie (telefon je usuwa)
  */
@@ -83,6 +84,7 @@ class Serwer(private val obsluga: Obsluga) {
         fun audyty(tekst: String)
         fun audytyOdp(): String
         fun audytyOdebrane(tekst: String)
+        fun wskazniki(tekst: String)
     }
 
     @Volatile private var gniazdo: ServerSocket? = null
@@ -217,6 +219,7 @@ class Serwer(private val obsluga: Obsluga) {
                 sciezka == "/audyty" && metoda == "POST" -> { obsluga.audyty(cialo); "OK" }
                 sciezka == "/audyty_odp" -> obsluga.audytyOdp()
                 sciezka == "/audyty_odebrane" && metoda == "POST" -> { obsluga.audytyOdebrane(cialo); "OK" }
+                sciezka == "/wskazniki" && metoda == "POST" -> { obsluga.wskazniki(cialo); "OK" }
                 sciezka == "/" -> "Skaner BHP - połączenie działa ✔"
                 else -> "?"
             }
