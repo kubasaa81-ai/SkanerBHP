@@ -206,7 +206,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     private val folderZdj: File by lazy { File(filesDir, "zdjecia").apply { mkdirs() } }
 
     // etykiety chemii: lista z komputera (chemia/lista.txt), zdjęcia chemia/ch_<nr>.jpg + ch_<nr>.txt ("id|kod|nazwa")
-    private class ProdChem(val id: Int, val kod: String, val doUst: Boolean, val nazwa: String, val producent: String, val miejsce: String, val stan: String = "", val maZdj: Boolean = true)
+    private class ProdChem(val id: Int, val kod: String, val doUst: Boolean, val nazwa: String, val producent: String, val miejsce: String, val stan: String = "", val maZdj: Boolean = true, val dataKarty: String = "", val nZdj: Int = -1)
     private var listaChem: List<ProdChem> = emptyList()
     @Volatile private var dataListyChem = ""
     @Volatile private var wersjaListyChem = ""
@@ -1593,7 +1593,8 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
             if (p.size < 4) continue
             val id = p[0].trim().toIntOrNull() ?: continue
             nowa.add(ProdChem(id, polskie(p[1].trim()), p[2].trim() == "1", polskie(p[3].trim()),
-                polskie(p.getOrElse(4) { "" }.trim()), polskie(p.getOrElse(5) { "" }.trim()), polskie(p.getOrElse(6) { "" }.trim()), p.getOrElse(7) { "1" }.trim() != "0"))
+                polskie(p.getOrElse(4) { "" }.trim()), polskie(p.getOrElse(5) { "" }.trim()), polskie(p.getOrElse(6) { "" }.trim()), p.getOrElse(7) { "1" }.trim() != "0",
+                p.getOrElse(8) { "" }.trim(), p.getOrElse(9) { "" }.trim().toIntOrNull() ?: -1))
         }
         listaChem = nowa
         wszystkieWydzChem = wydz
@@ -1669,15 +1670,15 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         val kod = wydzialChem()
         val wysl = wyslaneChem()
         val lista = listaChem.filter { it.kod == kod && when (filtrChem) { 0 -> it.doUst; 1 -> brakiChem(it); else -> true } }
-            .sortedWith(compareBy({ !brakKarty(it) }, { it.maZdj }, { it.nazwa.lowercase() }))
+            .sortedWith(compareBy({ !brakiChem(it) }, { it.maZdj }, { it.nazwa.lowercase() }))
         val czeka = zdjeciaChem().size
         val wydz = zdjeciaChem().count { val o = opisZdjeciaChem(it.first); o.getOrNull(0) == "-1" && o.getOrNull(1) == kod }
         tStanChem.text = (if (wydz > 0) "Zdjęcia wydziału do przypisania: $wydz\n" else "") + when {
             listaChem.isEmpty() -> "Spis przyjdzie sam, gdy na komputerze będzie otwarty Program BHP"
             lista.isEmpty() && filtrChem == 0 -> "Na tym wydziale nie ma produktów do ustalenia"
-            lista.isEmpty() && filtrChem == 1 -> "Na tym wydziale niczego nie brakuje ✔"
+            lista.isEmpty() && filtrChem == 1 -> "Na tym wydziale wszystkie karty są aktualne ✔"
             lista.isEmpty() -> "Na tym wydziale nie ma produktów w spisie"
-            filtrChem == 1 -> "Braków: ${lista.size}.  Dotknij produktu - zdjęcie etykiety albo karty"
+            filtrChem == 1 -> "Bez aktualnej karty: ${lista.size}.  Dotknij produktu - zdjęcia karty z wydziału albo etykiety"
             else -> "Dotknij produktu = zdjęcie etykiety"
         } + if (czeka > 0) "   |   zdjęć czeka na komputer: $czeka" else ""
         tStanChem.setTextColor(if (czeka > 0) pomaranczowy else szary)
@@ -1700,17 +1701,19 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
             ramka.addView(tekst(p.nazwa, 16f, Color.rgb(38, 50, 56), true))
             val opis = listOf(p.producent, p.miejsce).filter { it.isNotBlank() }.joinToString("  |  ")
             if (opis.isNotBlank()) ramka.addView(tekst(opis, 13f, szary))
-            val braki = listOfNotNull(
-                if (brakKarty(p)) "📄 karta: " + p.stan.lowercase() else null,
-                if (!p.maZdj) "📷 brak zdjęcia etykiety" else null,
-                if (p.doUst) "❓ klasyfikacja do ustalenia" else null)
-            val stan = when {
+            // stan z bazy (na bieżąco): karta i zdjęcia etykiety
+            val (kTxt, kKol) = opisKartyChem(p)
+            ramka.addView(tekst(kTxt, 13f, kKol, true))
+            ramka.addView(tekst(opisZdjecChem(p), 13f, if (p.maZdj) zielony else pomaranczowy, true))
+            if (p.doUst && p.stan != "AKTUALNA") ramka.addView(tekst("❓ klasyfikacja do ustalenia", 13f, pomaranczowy))
+            val podp = when {
                 n > 0 -> "📷 zdjęć: $n - czekają na komputer"
-                bylo -> "✔ zdjęcie wysłane do komputera"
-                braki.isNotEmpty() -> "BRAKUJE:  " + braki.joinToString("   ")
-                else -> "wszystko jest"
+                bylo -> "✔ zdjęcia wysłane do komputera"
+                brakKarty(p) && !p.maZdj -> "➜ Jest karta na wydziale? Zrób zdjęcia karty. Nie ma? Zrób zdjęcie etykiety - łatwiej znaleźć kartę"
+                brakKarty(p) -> "➜ Jest karta na wydziale? Zrób zdjęcia jej stron"
+                else -> ""
             }
-            ramka.addView(tekst(stan, 13f, if (n > 0) zielony else if (bylo) niebieski else if (braki.isNotEmpty()) pomaranczowy else szary, true))
+            if (podp.isNotEmpty()) ramka.addView(tekst(podp, 13f, if (n > 0) zielony else if (bylo) niebieski else Color.rgb(38, 50, 56), n > 0 || bylo))
             ramka.setOnClickListener { menuProduktuChem(p.id, p.kod, p.nazwa) }
             val lpR = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             lpR.topMargin = dp(6)
@@ -1719,7 +1722,34 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     }
 
     // czego brakuje produktowi na wydziale: karta / zdjęcie etykiety / klasyfikacja
-    private fun brakiChem(p: ProdChem): Boolean = p.doUst || brakKarty(p) || !p.maZdj
+    //  "Braki na wydziale" = brak aktualnej karty (produkt z aktualną kartą się nie pokazuje, nawet bez zdjęcia etykiety)
+    private fun brakiChem(p: ProdChem): Boolean = brakKarty(p) || p.stan == "USTAL KLASYFIKACJĘ"
+
+    // "📄 Karta: ..." + kolor - stan karty w bazie
+    private fun opisKartyChem(p: ProdChem): Pair<String, Int> {
+        val d = if (p.dataKarty.isNotBlank()) " (" + p.dataKarty + ")" else ""
+        val czerw = Color.rgb(198, 40, 40)
+        return when (p.stan) {
+            "AKTUALNA" -> Pair("📄 Karta: jest - aktualna$d", zielony)
+            "BRAK KARTY" -> Pair("📄 Karta: BRAK w bazie", czerw)
+            "BRAK KOPII" -> Pair("📄 Karta: wpisana, ale brak skanu w bazie$d", czerw)
+            "NIE PO POLSKU" -> Pair("📄 Karta: jest - NIEAKTUALNA (nie po polsku)$d", pomaranczowy)
+            "STARY WZÓR" -> Pair("📄 Karta: jest - NIEAKTUALNA (stary wzór)$d", pomaranczowy)
+            "DO WERYFIKACJI" -> Pair("📄 Karta: jest - NIEAKTUALNA (stara)$d", pomaranczowy)
+            "SPRAWDŹ KARTĘ" -> Pair("📄 Karta: jest - bez daty, do sprawdzenia", pomaranczowy)
+            "NIE WYMAGANA" -> Pair("📄 Karta: nie wymagana", szary)
+            "USTAL KLASYFIKACJĘ" -> Pair("📄 Karta: brak - najpierw ustalić, czy wymagana", pomaranczowy)
+            "" -> Pair("📄 Karta: brak danych (zaktualizuj Program BHP)", szary)
+            else -> Pair("📄 Karta: " + p.stan.lowercase() + d, szary)
+        }
+    }
+
+    // "📷 Zdjęcia etykiety w bazie: ..."
+    private fun opisZdjecChem(p: ProdChem): String = when {
+        !p.maZdj -> "📷 Zdjęcia etykiety w bazie: BRAK"
+        p.nZdj > 0 -> "📷 Zdjęcia etykiety w bazie: są (${p.nZdj})"
+        else -> "📷 Zdjęcia etykiety w bazie: są"
+    }
 
     // wydziały, na których produkt jest w spisie
     private fun wydzialyProduktuChem(id: Int): List<String> =
@@ -1733,16 +1763,13 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         val zdjKa = "📄  Zdjęcia karty charakterystyki (strony po kolei)"
         val gal = "🖼  Etykieta z galerii"
         val opcje = mutableListOf<String>()
-        if (p != null && brakKarty(p) && p.maZdj && !p.doUst) { opcje.add(zdjKa); opcje.add(zdjEt) } else { opcje.add(zdjEt); opcje.add(zdjKa) }
+        if (p != null && brakKarty(p)) { opcje.add(zdjKa); opcje.add(zdjEt) } else { opcje.add(zdjEt); opcje.add(zdjKa) }
         opcje.add(gal)
         if (n > 0) {
             opcje.add("Podgląd zdjęć ($n)")
             opcje.add("Usuń zdjęcia tego produktu ($n)")
         }
-        val tyt = nazwa + if (p != null) {
-            val b = listOfNotNull(if (brakKarty(p)) "karta" else null, if (!p.maZdj) "zdjęcie etykiety" else null, if (p.doUst) "klasyfikacja" else null)
-            if (b.isNotEmpty()) "\nBrakuje: " + b.joinToString(", ") else ""
-        } else ""
+        val tyt = nazwa + if (p != null) "\n" + opisKartyChem(p).first + "\n" + opisZdjecChem(p) else ""
         AlertDialog.Builder(this)
             .setTitle(tyt)
             .setItems(opcje.toTypedArray()) { _, k ->
