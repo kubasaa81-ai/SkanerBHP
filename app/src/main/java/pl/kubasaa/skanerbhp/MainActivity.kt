@@ -206,8 +206,12 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     private val folderZdj: File by lazy { File(filesDir, "zdjecia").apply { mkdirs() } }
 
     // etykiety chemii: lista z komputera (chemia/lista.txt), zdjęcia chemia/ch_<nr>.jpg + ch_<nr>.txt ("id|kod|nazwa")
-    private class ProdChem(val id: Int, val kod: String, val doUst: Boolean, val nazwa: String, val producent: String, val miejsce: String, val stan: String = "", val maZdj: Boolean = true, val dataKarty: String = "", val nZdj: Int = -1)
+    private class ProdChem(val id: Int, val kod: String, val doUst: Boolean, val nazwa: String, val producent: String, val miejsce: String, val stan: String = "", val maZdj: Boolean = true, val dataKarty: String = "", val nZdj: Int = -1,
+                           val ident: String = "P")       // P potwierdzona, U do ustalenia (tylko nazwa), N karta niezgodna, S karta do sprawdzenia
     private var listaChem: List<ProdChem> = emptyList()
+    // inne nazwy produktów (z kart, z wydziałów, z etykiet) i UFI - z komputera ("A|id|nazwa", "U|id|UFI")
+    private var aliasyChem: Map<Int, List<String>> = emptyMap()
+    private var ufiChem: Map<String, Int> = emptyMap()
     @Volatile private var dataListyChem = ""
     @Volatile private var wersjaListyChem = ""
     @Volatile private var ostatnieTlo = 0L                 // ostatnie odpytanie w tle (GET /stan) - Program BHP otwarty
@@ -1545,8 +1549,8 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         tKomputerChemMenu.setPadding(0, dp(10), 0, dp(4))
         ekranChemMenu.addView(tKomputerChemMenu)
         ekranChemMenu.addView(przycisk("🔎  Nowa substancja / sprawdź w spisie\n(zdjęcia etykiety - telefon sam szuka w całym spisie)", fiolet, 20f) { startSeriiSubstancji() }, lpWysoki(14))
-        ekranChemMenu.addView(przycisk("📋  Braki na wydziale\n(brak karty / zdjęcia etykiety / klasyfikacji)", Color.rgb(198, 40, 40), 20f) { pokazChemie(1) }, lpWysoki(12))
-        val opisMenu = tekst("• Nowa substancja: wydział → zdjęcia etykiety → Zakończ. Jeśli produkt jest w spisie - pokaże gdzie i dopisze wydział; jeśli nie ma - doda go do bazy ze zdjęciami.\n" +
+        ekranChemMenu.addView(przycisk("📋  Braki na wydziale\n(brak karty / do ustalenia / klasyfikacja)", Color.rgb(198, 40, 40), 20f) { pokazChemie(1) }, lpWysoki(12))
+        val opisMenu = tekst("• Nowa substancja: wydział → zdjęcia etykiety → Zakończ. Telefon szuka po nazwie, innych nazwach z kart i po UFI. Jeśli produkt jest w spisie - pokaże gdzie i dopisze wydział; jeśli nie ma - doda go do bazy ze zdjęciami (czego nie odczyta - uzupełnisz ręcznie).\n" +
             "• Braki: lista produktów wydziału, którym czegoś brakuje - dotknij i zrób zdjęcie etykiety albo karty.", 14f, szary)
         opisMenu.setPadding(0, dp(14), 0, 0)
         ekranChemMenu.addView(opisMenu)
@@ -1587,16 +1591,22 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         if (linie.isEmpty() || !linie[0].startsWith("CHL|")) return
         val nowa = mutableListOf<ProdChem>()
         val wydz = mutableListOf<Pair<String, String>>()
+        val aliasy = mutableMapOf<Int, MutableList<String>>()
+        val ufi = mutableMapOf<String, Int>()
         for (l in linie.drop(1)) {
             val p = l.split("|")
             if (p.size == 3 && p[0] == "W") { wydz.add(Pair(polskie(p[1].trim()), polskie(p[2].trim()))); continue }
+            if (p.size == 3 && p[0] == "A") { p[1].trim().toIntOrNull()?.let { aliasy.getOrPut(it) { mutableListOf() }.add(polskie(p[2].trim())) }; continue }
+            if (p.size == 3 && p[0] == "U") { p[1].trim().toIntOrNull()?.let { ufi[p[2].trim().uppercase().replace("-", "")] = it }; continue }
             if (p.size < 4) continue
             val id = p[0].trim().toIntOrNull() ?: continue
             nowa.add(ProdChem(id, polskie(p[1].trim()), p[2].trim() == "1", polskie(p[3].trim()),
                 polskie(p.getOrElse(4) { "" }.trim()), polskie(p.getOrElse(5) { "" }.trim()), polskie(p.getOrElse(6) { "" }.trim()), p.getOrElse(7) { "1" }.trim() != "0",
-                p.getOrElse(8) { "" }.trim(), p.getOrElse(9) { "" }.trim().toIntOrNull() ?: -1))
+                p.getOrElse(8) { "" }.trim(), p.getOrElse(9) { "" }.trim().toIntOrNull() ?: -1, p.getOrElse(10) { "P" }.trim().ifBlank { "P" }))
         }
         listaChem = nowa
+        aliasyChem = aliasy
+        ufiChem = ufi
         wszystkieWydzChem = wydz
         val n = linie[0].split("|")
         dataListyChem = n.getOrElse(1) { "" }.trim()
@@ -1676,9 +1686,9 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         tStanChem.text = (if (wydz > 0) "Zdjęcia wydziału do przypisania: $wydz\n" else "") + when {
             listaChem.isEmpty() -> "Spis przyjdzie sam, gdy na komputerze będzie otwarty Program BHP"
             lista.isEmpty() && filtrChem == 0 -> "Na tym wydziale nie ma produktów do ustalenia"
-            lista.isEmpty() && filtrChem == 1 -> "Na tym wydziale wszystkie karty są aktualne ✔"
+            lista.isEmpty() && filtrChem == 1 -> "Na tym wydziale wszystkie karty są aktualne, nic do ustalenia ✔"
             lista.isEmpty() -> "Na tym wydziale nie ma produktów w spisie"
-            filtrChem == 1 -> "Bez aktualnej karty: ${lista.size}.  Dotknij produktu - zdjęcia karty z wydziału albo etykiety"
+            filtrChem == 1 -> "Braki (karta / do ustalenia): ${lista.size}.  Dotknij produktu - zdjęcia karty z wydziału albo etykiety"
             else -> "Dotknij produktu = zdjęcie etykiety"
         } + if (czeka > 0) "   |   zdjęć czeka na komputer: $czeka" else ""
         tStanChem.setTextColor(if (czeka > 0) pomaranczowy else szary)
@@ -1706,6 +1716,13 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
             ramka.addView(tekst(kTxt, 13f, kKol, true))
             ramka.addView(tekst(opisZdjecChem(p), 13f, if (p.maZdj) zielony else pomaranczowy, true))
             if (p.doUst && p.stan != "AKTUALNA") ramka.addView(tekst("❓ klasyfikacja do ustalenia", 13f, pomaranczowy))
+            when (p.ident) {
+                "U" -> ramka.addView(tekst("❓ DO USTALENIA - znamy tylko nazwę: zrób zdjęcie etykiety (nazwa, producent, UFI)", 13f, Color.rgb(198, 40, 40), true))
+                "N" -> ramka.addView(tekst("⚠ Karta w bazie ma INNĄ nazwę - zrób zdjęcie etykiety i karty z wydziału", 13f, Color.rgb(198, 40, 40), true))
+                "S" -> ramka.addView(tekst("⚠ Karta do sprawdzenia (inna nazwa w karcie)", 13f, pomaranczowy))
+            }
+            val inne = aliasyChem[p.id].orEmpty()
+            if (inne.isNotEmpty()) ramka.addView(tekst("Inne nazwy: " + inne.take(4).joinToString("; ").take(140), 12f, szary))
             val podp = when {
                 n > 0 -> "📷 zdjęć: $n - czekają na komputer"
                 bylo -> "✔ zdjęcia wysłane do komputera"
@@ -1723,7 +1740,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
 
     // czego brakuje produktowi na wydziale: karta / zdjęcie etykiety / klasyfikacja
     //  "Braki na wydziale" = brak aktualnej karty (produkt z aktualną kartą się nie pokazuje, nawet bez zdjęcia etykiety)
-    private fun brakiChem(p: ProdChem): Boolean = brakKarty(p) || p.stan == "USTAL KLASYFIKACJĘ"
+    private fun brakiChem(p: ProdChem): Boolean = brakKarty(p) || p.stan == "USTAL KLASYFIKACJĘ" || p.ident == "U" || p.ident == "N"
 
     // "📄 Karta: ..." + kolor - stan karty w bazie
     private fun opisKartyChem(p: ProdChem): Pair<String, Int> {
@@ -1873,34 +1890,89 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
     private val slowaPomijaneCh = setOf("karta", "preparat", "srodek", "plyn", "spray", "aerozol", "rozpylacz", "czysty", "czysta",
         "olej", "farba", "nowy", "plus", "extra", "super", "color", "liquid", "conc", "pod", "nad", "przy", "oraz", "dla")
 
-    // [id, nazwa, wynik] najlepiej pasujących produktów ze spisu
+    // UFI z tekstu etykiety: "XXXX-XXXX-XXXX-XXXX" (najlepiej po napisie UFI)
+    private fun ufiZTekstu(t: String): String {
+        val u = t.uppercase().replace('–', '-')
+        Regex("UFI[^A-Z0-9]{0,15}([A-Z0-9]{4})\\s?-\\s?([A-Z0-9]{4})\\s?-\\s?([A-Z0-9]{4})\\s?-\\s?([A-Z0-9]{4})").find(u)?.let {
+            return it.groupValues.drop(1).joinToString("-")
+        }
+        return ""
+    }
+
+    // ocena jednej nazwy względem tekstu etykiety (0 = nie pasuje, >= 1.0 = cała nazwa jest w tekście)
+    private fun ocenaNazwyChem(nazwa: String, hay: String): Double {
+        var nm = nazwa
+        var opis = ""
+        val i = nm.indexOf(" - ")
+        if (i > 3) { opis = normCh(nm.substring(i + 3)); nm = nm.substring(0, i) }
+        val j = nm.indexOf(" (")
+        if (j > 3) nm = nm.substring(0, j)
+        val n = normCh(nm)
+        var w = 0.0
+        if (n.trim().length > 4 && hay.contains(n)) {
+            w = 1.0 + n.length / 1000.0
+        } else {
+            val sl = n.trim().split(" ").filter { it.length >= 4 && it !in slowaPomijaneCh }
+            if (sl.isNotEmpty()) {
+                val t = sl.count { hay.contains(" $it ") }
+                w = t.toDouble() / sl.size
+                if (sl.size == 1 && w > 0) w = 0.7
+            }
+        }
+        if (w < 0.95 && opis.trim().length > 12 && hay.contains(opis)) w = 0.95
+        return w
+    }
+
+    // [id, nazwa, wynik] najlepiej pasujących produktów ze spisu - nazwa w spisie i inne nazwy produktu (z kart,
+    // z wydziałów, z etykiet); ten sam UFI = na pewno ten produkt (wynik 2.0)
     private fun dopasujChem(tekst: String, kod: String): List<Triple<Int, String, Double>> {
         val hay = normCh(tekst)
         val wyn = mutableListOf<Triple<Int, String, Double>>()
+        val u = ufiZTekstu(tekst).replace("-", "")
+        val idUfi = if (u.length == 16) ufiChem[u] else null
         for (p in listaChem.distinctBy { it.id }) {
-            var nm = p.nazwa
-            var opis = ""
-            val i = nm.indexOf(" - ")
-            if (i > 3) { opis = normCh(nm.substring(i + 3)); nm = nm.substring(0, i) }
-            val j = nm.indexOf(" (")
-            if (j > 3) nm = nm.substring(0, j)
-            val n = normCh(nm)
-            var w = 0.0
-            if (n.trim().length > 4 && hay.contains(n)) {
-                w = 1.0 + n.length / 1000.0
-            } else {
-                val sl = n.trim().split(" ").filter { it.length >= 4 && it !in slowaPomijaneCh }
-                if (sl.isNotEmpty()) {
-                    val t = sl.count { hay.contains(" $it ") }
-                    w = t.toDouble() / sl.size
-                    if (sl.size == 1 && w > 0) w = 0.7
-                }
-            }
-            if (w < 0.95 && opis.trim().length > 12 && hay.contains(opis)) w = 0.95
-            if (w > 0 && listaChem.any { it.id == p.id && it.kod == kod }) w += 0.1
+            var w = if (p.id == idUfi) 2.0 else 0.0
+            if (w < 2.0) for (nz in listOf(p.nazwa) + aliasyChem[p.id].orEmpty()) w = maxOf(w, ocenaNazwyChem(nz, hay))
+            if (w > 0 && w < 2.0 && listaChem.any { it.id == p.id && it.kod == kod }) w += 0.1
             if (w >= 0.5) wyn.add(Triple(p.id, p.nazwa, w))
         }
         return wyn.sortedByDescending { it.third }.take(4)
+    }
+
+    // słowa nazwy do porównania (jak w Programie BHP): bez ®, %, myślników w kodach, słów ogólnych; osobno liczby
+    private val ogolneCh = setOf("do", "w", "z", "i", "na", "od", "po", "ze", "l", "ml", "kg", "g", "plyn", "plynie", "plynne", "plynny", "mydlo", "mydla",
+        "preparat", "srodek", "dezynfekcji", "dla", "rak", "mycia", "mycie", "naczyn", "czyszczenia", "czyszczacy", "podlog", "powierzchni", "krem", "zel",
+        "spray", "aerozol", "olej", "smar", "pasta", "ciecz", "farba", "lakier", "klej", "rozpuszczalnik", "koncentrat", "uniwersalny", "uniwersalne",
+        "profesjonalny", "pomocniczy", "pomocnicze", "przekladniowy", "mieszanina", "substancja", "produkt", "karta", "charakterystyki", "the", "and", "for", "with")
+    private fun slowaChem(t0: String): Pair<Set<String>, Set<String>> {
+        var t = t0
+        val i = t.indexOf(" - "); if (i > 3) t = t.substring(0, i)
+        val j = t.indexOf(" ("); if (j > 3) t = t.substring(0, j)
+        val syn = mapOf("br" to "brilliant", "brill" to "brilliant", "turq" to "turquoise", "schwarz" to "black", "gelb" to "yellow", "rot" to "red", "blau" to "blue")
+        val n = normCh(t.replace(Regex("(?<=[A-Za-z0-9])-(?=[A-Za-z0-9])"), ""))
+        val sl = mutableSetOf<String>(); val lb = mutableSetOf<String>()
+        for (x0 in n.trim().split(" ")) {
+            if (x0.isEmpty()) continue
+            val x = syn[x0] ?: x0
+            if (x.all { it.isDigit() }) lb.add(x.trimStart('0').ifEmpty { "0" }) else if (x !in ogolneCh) sl.add(x)
+        }
+        return Pair(sl, lb)
+    }
+
+    // produkt ze spisu o tej samej nazwie (albo innej nazwie tego produktu) - przed dodaniem "nowego"
+    private fun takiSamChem(nazwa: String, ufi: String): ProdChem? {
+        val u = ufi.uppercase().replace("-", "")
+        if (u.length == 16) ufiChem[u]?.let { id -> listaChem.firstOrNull { it.id == id }?.let { return it } }
+        val (a, la) = slowaChem(nazwa)
+        if (a.isEmpty()) return null
+        val traf = mutableSetOf<Int>()
+        for (p in listaChem.distinctBy { it.id }) {
+            for (nz in listOf(p.nazwa) + aliasyChem[p.id].orEmpty()) {
+                val (b, lb) = slowaChem(nz)
+                if (a == b && (la.isEmpty() || lb.isEmpty() || la.intersect(lb).isNotEmpty())) { traf.add(p.id); break }
+            }
+        }
+        return if (traf.size == 1) listaChem.firstOrNull { it.id == traf.first() } else null
     }
 
     // zwroty H z kodów i z polskich zdań na etykiecie, hasło ostrzegawcze
@@ -1929,7 +2001,8 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
             n.contains(" uwaga ") || n.contains(" warning ") || n.contains(" achtung ") -> "Uwaga"
             else -> ""
         }
-        return listOf(kody.sorted().joinToString(", "), haslo).filter { it.isNotBlank() }.joinToString("; ")
+        val ufi = ufiZTekstu(tekst)
+        return listOf(kody.sorted().joinToString(", "), haslo, if (ufi.isNotBlank()) "UFI:$ufi" else "").filter { it.isNotBlank() }.joinToString("; ")
     }
 
     private fun rozpoznajZdjecieChem(f: File, kod: String) {
@@ -2037,22 +2110,51 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         d.show()
     }
 
+    // nowa substancja: nazwa, producent, UFI - z etykiety (co nie odczytane - podświetlone, do przepisania);
+    //  przed zapisem sprawdza spis (nazwa, inne nazwy, UFI) - żeby ta sama substancja nie była w spisie dwa razy
     private fun nowyProduktChem(plik: File, kod: String, nazwa: String, odczyt: String) {
-        val e = EditText(this)
-        e.setText(nazwa)
-        e.hint = "Nazwa z etykiety"
-        e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        AlertDialog.Builder(this)
-            .setTitle("Nowy produkt - wydział $kod")
-            .setMessage("Komputer dopisze go od razu do spisu tego wydziału" + if (odczyt.isNotBlank()) " (z etykiety: $odczyt - sprawdzisz w Programie BHP)." else ".")
-            .setView(e)
-            .setPositiveButton("Zapisz") { _, _ ->
-                val n = e.text.toString().trim()
-                zapiszRozpoznaneChem(plik, Triple(if (n.isEmpty()) -1 else 0, kod, n), odczyt)
-            }
-            .setNegativeButton("Wróć") { _, _ -> wrocWybor?.invoke() ?: wyborProduktuChem(plik, kod, "", nazwa) }
-            .setCancelable(false)
-            .show()
+        val ufiOdcz = Regex("UFI:([A-Z0-9-]{19})").find(odczyt)?.groupValues?.get(1) ?: ""
+        val prodOdcz = Regex("PROD:([^;]+)").find(odczyt)?.groupValues?.get(1)?.trim() ?: ""
+        val kol = LinearLayout(this)
+        kol.orientation = LinearLayout.VERTICAL
+        fun pole(etyk: String, hint: String, wart: String, caps: Boolean): EditText {
+            kol.addView(tekst(etyk, 13f, if (wart.isBlank()) pomaranczowy else szary, wart.isBlank()))
+            val e = EditText(this)
+            e.hint = hint
+            e.setText(wart)
+            e.inputType = InputType.TYPE_CLASS_TEXT or (if (caps) InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS else InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+            if (wart.isBlank()) e.setHintTextColor(pomaranczowy)
+            kol.addView(e)
+            return e
+        }
+        val eN = pole("Nazwa handlowa" + if (nazwa.isBlank()) " - NIE ODCZYTANO, przepisz z etykiety" else " (odczytana - popraw, jeśli trzeba)", "Nazwa z etykiety", nazwa, false)
+        val eP = pole("Producent / dostawca" + if (prodOdcz.isBlank()) " - przepisz z etykiety, jeśli jest" else "", "np. CHT, Archroma, Henkel", prodOdcz, false)
+        val eU = pole("UFI" + if (ufiOdcz.isBlank()) " - NIE ODCZYTANO, przepisz z etykiety, jeśli jest" else " (odczytany)", "XXXX-XXXX-XXXX-XXXX", ufiOdcz, true)
+        val sv = ScrollView(this)
+        sv.addView(kol)
+        val brak = listOfNotNull(if (nazwa.isBlank()) "nazwy" else null, if (ufiOdcz.isBlank()) "UFI" else null, if (prodOdcz.isBlank()) "producenta" else null)
+        okno("Nowa substancja" + if (kod != "-") "  ($kod)" else "",
+            (if (brak.isNotEmpty()) "Nie odczytano: " + brak.joinToString(", ") + " - uzupełnij z etykiety (UFI i producent pomagają znaleźć kartę i uniknąć duplikatów).\n" else "") +
+                "Komputer najpierw sprawdzi spis - jeśli to ta sama substancja pod inną nazwą, nie doda jej drugi raz." +
+                if (odczyt.isNotBlank()) "\nZ etykiety: " + odczyt.split(";").map { it.trim() }.filter { !it.startsWith("UFI:") && !it.startsWith("PROD:") && it.isNotBlank() }.joinToString("; ") else "",
+            sv, listOf(
+                Triple("✔  Zapisz", zielony) {
+                    val n = eN.text.toString().trim()
+                    val u = eU.text.toString().trim().uppercase().replace(" ", "")
+                    val pr = eP.text.toString().trim().replace(";", ",").replace("|", " ")
+                    val odczyt2 = (odczyt.split(";").map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("UFI:") && !it.startsWith("PROD:") } +
+                        listOfNotNull(if (u.replace("-", "").length == 16) "UFI:$u" else null, if (pr.isNotBlank()) "PROD:$pr" else null)).joinToString("; ")
+                    val juz = takiSamChem(n, u)
+                    if (juz != null) {
+                        val gdzie = wydzialyProduktuChem(juz.id)
+                        okno("Ta substancja jest już w spisie", juz.nazwa + "\nJest na: " + (if (gdzie.isEmpty()) "(bez wydziału)" else gdzie.joinToString(", ")) +
+                            (if (u.replace("-", "").length == 16 && ufiChem[u.replace("-", "")] == juz.id) "\nTen sam UFI - to na pewno ten produkt." else ""), null, listOf(
+                                Triple("✔  To ten - zapisz zdjęcia przy nim", zielony) { zapiszRozpoznaneChem(plik, Triple(juz.id, kod, juz.nazwa), odczyt2) },
+                                Triple("To inny produkt - dodaj nowy", Color.rgb(106, 27, 154)) { zapiszRozpoznaneChem(plik, Triple(if (n.isEmpty()) -1 else 0, kod, n), odczyt2) },
+                                Triple("Wróć", szary) { nowyProduktChem(plik, kod, n, odczyt2) }))
+                    } else zapiszRozpoznaneChem(plik, Triple(if (n.isEmpty()) -1 else 0, kod, n), odczyt2)
+                },
+                Triple("Wróć", szary) { wrocWybor?.invoke() ?: wyborProduktuChem(plik, kod, "", nazwa) }))
     }
 
     private fun zapiszRozpoznaneChem(plik: File, cel: Triple<Int, String, String>, odczyt: String) {
@@ -2303,7 +2405,7 @@ class MainActivity : AppCompatActivity(), Serwer.Obsluga {
         val nazwa = seriaChem.map { it.nazwa }.firstOrNull { it.isNotBlank() } ?: ""
         val kand = if (tekst.isNotBlank()) dopasujChem(tekst, kod) else emptyList()
         val odczyt = if (tekst.isNotBlank()) odczytEtykiety(tekst) else ""
-        val pewny = kand.isNotEmpty() && kand[0].third >= 1.0 && (kand.size < 2 || kand[1].third < 1.0)
+        val pewny = kand.isNotEmpty() && (kand[0].third >= 2.0 || (kand[0].third >= 1.0 && (kand.size < 2 || kand[1].third < 1.0)))
         if (pewny) {
             wynikSprawdzeniaChem(Triple(kand[0].first, kod, kand[0].second), kod, tekst, nazwa, odczyt, kand)
             return
